@@ -125,9 +125,12 @@ fn header_version(bytes: &[u8]) -> Option<String> {
     Some(String::from_utf8_lossy(&text[..end]).into_owned())
 }
 
+/// The `startxref` offset near EOF — the LAST keyword in the file is
+/// authoritative (s7.5.5), mirroring `Pdfrb::Source::TrailerReader` and
+/// its 1024-byte scan window.
 fn find_startxref(bytes: &[u8]) -> Option<usize> {
-    let start = bytes.len().saturating_sub(2048);
-    find_subslice(&bytes[start..], b"startxref").map(|relative| start + relative)
+    let start = bytes.len().saturating_sub(1024);
+    find_last_subslice(&bytes[start..], b"startxref").map(|relative| start + relative)
 }
 
 /// Search for the `xref` keyword near `offset`, mirroring pdfrb's
