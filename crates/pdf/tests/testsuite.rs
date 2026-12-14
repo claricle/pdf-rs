@@ -79,8 +79,7 @@ fn the_shared_corpus_matches_the_pdfrb_oracle() {
             .strip_prefix(&corpus)
             .expect("corpus path")
             .to_string_lossy()
-            .replace('\\', "/")
-            .into_owned();
+            .replace('\\', "/");
         let Some(entry) = manifest["corpus"].get(&relative) else {
             panic!("{relative}: missing from the manifest");
         };
