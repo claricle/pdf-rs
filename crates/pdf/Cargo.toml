@@ -1,0 +1,9 @@
+[package]
+name = "pdf"
+description = "PDF document model: parse the byte structure into a typed, walkable model"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+

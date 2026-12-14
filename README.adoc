@@ -1,0 +1,55 @@
+# pdf-rs
+
+`pdf-rs` is the Rust port of https://github.com/claricle/pdfrb[pdfrb], the
+pure-Ruby, Arlington-model-driven PDF library. It is the Rust backing engine
+for the PDF slice of the eikogram program, and it mirrors pdfrb's layered
+design:
+
+[cols=",,", options="header"]
+|===
+| Layer | Owns | Here
+| Source | bytes → tokens → COS object graph | `source::Tokenizer`, `source::Parser`, `source::Source`
+| Model | COS values, the object wrapper, the document facade | `model::Value`, `model::Object`, `model::Document`
+| Serializer | model → PDF bytes (COS values) | `serializer`
+|===
+
+The grammar follows pdfrb's tokenizer and parser exactly: the whitespace
+and delimiter sets, names with `#xx` escapes (decoded in the tokenizer and
+again by the parser, as the Ruby code does), literal strings with balanced
+parentheses and the full escape set (including octal masking to one octet
+and line continuations), hexadecimal strings with odd-nibble padding,
+numbers where malformed number-ish text becomes a keyword, and the
+`true`/`false`/`null` keywords as their own tokens. The error taxonomy
+mirrors `Pdfrb::Error` and its subclasses.
+
+## What this crate does today
+
+- Reads the `%PDF-m.n` header (with up to a kilobyte of leading garbage,
+  per Acrobat tolerance, as pdfrb's header reader allows).
+- Locates `startxref` and reads a classic cross-reference table: subsection
+  headers, the fixed-width entries with free/in-use flags, and the trailer
+  dictionary — ported from `Pdfrb::Source::XrefTableReader`.
+- Decodes the full COS object syntax: null, boolean, integer, real, name,
+  literal and hexadecimal strings (the hex flavour is preserved so parsed
+  files round-trip without changing form), arrays, insertion-ordered
+  dictionaries, indirect references, and streams.
+- Reads stream payloads the way pdfrb does: skip one EOL after `stream`,
+  prefer the declared `/Length` when it self-validates against the EOL
+  before `endstream`, otherwise scan — stripping exactly one EOL, never
+  more, so a payload whose final byte is `0x0D` keeps that byte.
+- Serializes models back to bytes: canonical COS fragments, indirect
+  objects with `oid gen obj` framing, `/Length` always set to the actual
+  payload byte count.
+- Rejects malformed structure with typed errors that name the cause and
+  the byte position; no input causes a panic.
+
+## What this crate does not do yet
+
+These are pdfrb capabilities whose Rust ports are follow-up slices:
+
+- Cross-reference streams and object streams (the PDF 1.5 compressed form).
+- Incremental-update chains (multiple xref sections and the precedence walk).
+- The Arlington-driven `Type::*` semantic layer and `fn:` predicate
+  validation — the data-driven heart of pdfrb.
+- The stream filter pipeline (FlateDecode, LZWDecode, ...), encryption,
+  content operators + Canvas, and the Writer (incremental file assembly).
