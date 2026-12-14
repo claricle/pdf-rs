@@ -30,11 +30,35 @@ impl Source {
             message: "startxref is not a number".into(),
             recovered: false,
         })?;
-        let mut section = XrefSection::default();
-        if let Some(after) = read_xref_table(bytes, xref_offset, &mut section, &mut document) {
-            document.xref = Some(section);
-            let _ = after;
+
+        // Real PDFs have startxref values that drift (19-byte entries,
+        // generator bugs); the xref keyword is located with the same
+        // tolerance pdfrb applies. The /Prev chain then merges earlier
+        // revisions, where earlier entries fill gaps and the latest
+        // revision keeps precedence.
+        let cursor = find_xref_keyword(bytes, xref_offset).ok_or(Error::MalformedPdf {
+            position: xref_offset,
+            message: format!("cannot locate xref at {xref_offset}"),
+            recovered: false,
+        })?;
+        let mut latest = XrefSection::default();
+        let mut holder = Document::default();
+        read_xref_table(bytes, cursor, &mut latest, &mut holder);
+        document.trailer = holder.trailer.take();
+
+        while let Some(prev) = document.trailer.as_ref().and_then(prev_offset) {
+            let Some(found) = find_xref_keyword(bytes, prev) else {
+                break;
+            };
+            let mut earlier = XrefSection::default();
+            let mut earlier_holder = Document::default();
+            if read_xref_table(bytes, found, &mut earlier, &mut earlier_holder).is_none() {
+                break;
+            }
+            document.trailer = earlier_holder.trailer.take();
+            latest.merge_gaps(&earlier);
         }
+        document.xref = Some(latest);
 
         read_objects(bytes, &mut document)?;
         Ok(document)
@@ -104,6 +128,41 @@ fn header_version(bytes: &[u8]) -> Option<String> {
 fn find_startxref(bytes: &[u8]) -> Option<usize> {
     let start = bytes.len().saturating_sub(2048);
     find_subslice(&bytes[start..], b"startxref").map(|relative| start + relative)
+}
+
+/// Search for the `xref` keyword near `offset`, mirroring pdfrb's
+/// `find_xref_keyword`: the exact offset first, then a backwards search
+/// for a newline-anchored `xref` (so the `xref` inside `startxref`
+/// never matches), within two kilobytes.
+fn find_xref_keyword(bytes: &[u8], offset: usize) -> Option<usize> {
+    if let Some(first) = LineReader::new(bytes, offset).next() {
+        if first.trim_ascii() == b"xref" {
+            return Some(offset);
+        }
+    }
+    let search_start = offset.saturating_sub(2048);
+    let end = (offset + 10).min(bytes.len());
+    let chunk = &bytes[search_start..end];
+    if let Some(pos) = find_last_subslice(chunk, b"\nxref\n") {
+        return Some(search_start + pos + 1);
+    }
+    if let Some(pos) = find_last_subslice(chunk, b"xref\n") {
+        if pos > 4 && &chunk[pos - 4..pos] == b"start" {
+            return find_last_subslice(&chunk[..pos], b"xref\n")
+                .map(|earlier| search_start + earlier);
+        }
+        return Some(search_start + pos);
+    }
+    None
+}
+
+/// The `/Prev` offset in a trailer dictionary, when it is a direct
+/// non-negative integer.
+fn prev_offset(trailer: &Value) -> Option<usize> {
+    match trailer.get(b"Prev")? {
+        Value::Integer(offset) if *offset >= 0 => Some(*offset as usize),
+        _ => None,
+    }
 }
 
 fn parse_decimal_at(bytes: &[u8], offset: usize) -> Option<usize> {
@@ -291,6 +350,12 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         .position(|window| window == needle)
 }
 
+fn find_last_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .rposition(|window| window == needle)
+}
+
 /// Line iteration from an offset, tracking where reading stopped.
 struct LineReader<'a> {
     bytes: &'a [u8],
@@ -374,18 +439,17 @@ mod tests {
 
     #[test]
     fn streams_keep_their_payload() {
-        let bytes = b"%PDF-2.0
-1 0 obj
-<< /Length 5 >>
-stream
-hello
-endstream
-endobj
-startxref
-9
-%%EOF
-";
-        let document = Source::parse(bytes).unwrap();
+        let head = b"%PDF-2.0\n";
+        let body = b"1 0 obj\n<< /Length 5 >>\nstream\nhello\nendstream\nendobj\n";
+        let xref_position = head.len() + body.len();
+        let bytes = format!(
+            "{}{}xref\n0 2\n0000000000 65535 f\n{:010} 00000 n\ntrailer\n<< /Size 2 /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n",
+            String::from_utf8_lossy(head),
+            String::from_utf8_lossy(body),
+            head.len(),
+            xref_position,
+        );
+        let document = Source::parse(bytes.as_bytes()).unwrap();
         let object = document.object(1, 0).unwrap();
         match &object.value {
             Value::Stream { bytes: payload, .. } => assert_eq!(payload, b"hello"),
@@ -404,11 +468,47 @@ startxref
 
     #[test]
     fn leading_garbage_before_the_header_is_tolerated() {
-        let mut bytes = b"% leading junk\nbinary \xff\xfe junk\n".to_vec();
-        bytes.extend(minimal_pdf());
-        let document = Source::parse(&bytes).unwrap();
+        // The garbage shifts every offset, so the fixture's xref must be
+        // assembled after it: pdfrb's tolerance covers the version scan
+        // and backwards xref drift, not offsets that lie forward.
+        let leading = b"% leading junk\nbinary \xff\xfe junk\n";
+        let head = b"%PDF-1.7\n";
+        let object1 = b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n";
+        let xref_position = leading.len() + head.len() + object1.len();
+        let bytes = format!(
+            "{}{}{}xref\n0 2\n0000000000 65535 f\n{:010} 00000 n\ntrailer\n<< /Size 2 /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n",
+            String::from_utf8_lossy(leading),
+            String::from_utf8_lossy(head),
+            String::from_utf8_lossy(object1),
+            leading.len() + head.len(),
+            xref_position,
+        );
+        let document = Source::parse(bytes.as_bytes()).unwrap();
         assert_eq!(document.version.as_deref(), Some("1.7"));
+        assert_eq!(document.objects.len(), 1);
+    }
+
+    #[test]
+    fn a_drifted_startxref_is_recovered_by_the_backwards_search() {
+        // Mirrors the real-world Annex H drift: the startxref value points
+        // into the entry rows; the newline-anchored backwards search finds
+        // the true keyword. (A forward drift past the search window is a
+        // typed error, as in pdfrb.)
+        let bytes = minimal_pdf();
+        let xref_at = bytes
+            .windows(5)
+            .position(|window| window == b"xref\n")
+            .unwrap();
+        let claimed = xref_at + 40;
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        let shifted = text.replacen(
+            &format!("startxref\n{xref_at}"),
+            &format!("startxref\n{claimed}"),
+            1,
+        );
+        let document = Source::parse(shifted.as_bytes()).unwrap();
         assert_eq!(document.objects.len(), 3);
+        assert_eq!(document.xref.unwrap().entries.len(), 4);
     }
 
     #[test]

@@ -36,6 +36,17 @@ impl XrefSection {
     pub fn entry(&self, oid: i64) -> Option<&XrefEntry> {
         self.entries.iter().find(|entry| entry.oid == oid)
     }
+
+    /// Merge entries from an earlier revision without overwriting any
+    /// object number already present: earlier revisions fill gaps and
+    /// the latest keeps precedence.
+    pub fn merge_gaps(&mut self, earlier: &XrefSection) {
+        for entry in &earlier.entries {
+            if self.entry(entry.oid).is_none() {
+                self.entries.push(*entry);
+            }
+        }
+    }
 }
 
 /// The assembled object table of one file.
