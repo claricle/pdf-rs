@@ -6,7 +6,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use pdfrs::{parse, Value};
+use claricle_pdf::{parse, Value};
 
 fn suite_dir() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("PDF_TESTSUITE") {
@@ -43,7 +43,7 @@ fn corpus_paths(corpus: &Path) -> Vec<PathBuf> {
     paths
 }
 
-fn walk_trailer_pages(document: &pdfrs::Document) -> Option<i64> {
+fn walk_trailer_pages(document: &claricle_pdf::Document) -> Option<i64> {
     let root = document.trailer.as_ref()?.get(b"Root")?;
     let Value::Reference { oid, .. } = root else {
         return None;
