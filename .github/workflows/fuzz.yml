@@ -27,3 +27,45 @@ jobs:
       - run: cargo test --target x86_64-unknown-linux-gnu --test hostile_input
         env:
           RUSTFLAGS: -Zsanitizer=address
+
+  cargo-fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [document_structured]
+    env:
+      # 5 minutes on pull requests, 30 in the nightly run.
+      FUZZ_SECONDS: ${{ github.event_name == 'schedule' && 1800 || 300 }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6
+        with:
+          repository: claricle/pdf-testsuite
+          path: pdf-testsuite
+      - uses: dtolnay/rust-toolchain@nightly
+      - run: cargo install cargo-fuzz --locked
+      - name: Seed the corpus from pdf-testsuite
+        run: |
+          corpus="fuzz/corpus/${{ matrix.target }}"
+          mkdir -p "$corpus"
+          find pdf-testsuite/corpus -type f -name '*.pdf' -size -128k -print0 |
+            while IFS= read -r -d '' file; do
+              cp "$file" "$corpus/$(sha1sum "$file" | cut -d' ' -f1)"
+            done
+          ls "$corpus" | wc -l
+      # A panic, a hang past 10 s, one allocation over 1 GiB or 2 GiB of
+      # resident memory each fail the run.
+      - run: >-
+          cargo +nightly fuzz run ${{ matrix.target }} --
+          -max_total_time=$FUZZ_SECONDS
+          -max_len=131072
+          -timeout=10
+          -malloc_limit_mb=1024
+          -rss_limit_mb=2048
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-artifacts-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}

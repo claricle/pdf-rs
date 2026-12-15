@@ -2,6 +2,8 @@
 //! table, trailer, indirect objects. The Source slice of `Pdfrb::Source`
 //! — the xref-stream and object-stream readers are follow-ups.
 
+use std::collections::HashSet;
+
 use crate::error::{Error, Result};
 use crate::model::{Document, Object, Value, XrefSection};
 use crate::source::{Parser, Tokenizer};
@@ -46,10 +48,16 @@ impl Source {
         read_xref_table(bytes, cursor, &mut latest, &mut holder);
         document.trailer = holder.trailer.take();
 
+        // A /Prev chain that loops back to a section already read ends
+        // the walk there, so a cycle cannot spin forever.
+        let mut visited = HashSet::from([cursor]);
         while let Some(prev) = document.trailer.as_ref().and_then(prev_offset) {
             let Some(found) = find_xref_keyword(bytes, prev) else {
                 break;
             };
+            if !visited.insert(found) {
+                break;
+            }
             let mut earlier = XrefSection::default();
             let mut earlier_holder = Document::default();
             if read_xref_table(bytes, found, &mut earlier, &mut earlier_holder).is_none() {
@@ -143,8 +151,9 @@ fn find_xref_keyword(bytes: &[u8], offset: usize) -> Option<usize> {
             return Some(offset);
         }
     }
-    let search_start = offset.saturating_sub(2048);
-    let end = (offset + 10).min(bytes.len());
+    // An offset past the end of the file leaves an empty window.
+    let end = offset.saturating_add(10).min(bytes.len());
+    let search_start = offset.saturating_sub(2048).min(end);
     let chunk = &bytes[search_start..end];
     if let Some(pos) = find_last_subslice(chunk, b"\nxref\n") {
         return Some(search_start + pos + 1);
@@ -229,7 +238,11 @@ fn read_xref_table(
             for index in 0..count {
                 match lines.next() {
                     Some(row) => {
-                        add_entry(section, next_oid + index, row.trim_ascii());
+                        // A row whose number would pass i64::MAX names no
+                        // object: it is read and dropped.
+                        if let Some(oid) = next_oid.checked_add(index) {
+                            add_entry(section, oid, row.trim_ascii());
+                        }
                     }
                     None => break,
                 }
@@ -237,7 +250,7 @@ fn read_xref_table(
         } else if let Some((offset, gen, in_use)) = parse_entry(line) {
             let _ = (offset, gen, in_use);
             add_entry(section, next_oid, line);
-            next_oid += 1;
+            next_oid = next_oid.saturating_add(1);
         } else {
             break;
         }

@@ -1,4 +1,4 @@
-use claricle_pdf::{Error, Parser, Tokenizer, Value};
+use claricle_pdf::{parse, Error, Parser, Tokenizer, Value};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
@@ -100,4 +100,102 @@ fn missing_endstream_is_a_syntax_error() {
         measured(|| parser.parse_indirect_object()),
         Err(Error::Syntax { message, .. }) if message.contains("expected keyword endstream")
     ));
+}
+
+// Whole-file shapes the document_structured fuzz target writes: a
+// startxref past the end, /Prev chains that loop, and xref subsections
+// at the top of the object-number range.
+
+const HEAD: &str = "%PDF-1.7\n";
+const CATALOG: &str = "1 0 obj\n<< /Type /Catalog >>\nendobj\n";
+
+/// The xref section for CATALOG, without the trailer.
+fn catalog_xref() -> String {
+    format!(
+        "xref\n0 2\n0000000000 65535 f \n{:010} 00000 n \n",
+        HEAD.len()
+    )
+}
+
+/// CATALOG's xref section, whose trailer's fixed-width /Prev names `prev`.
+fn section_with_prev(prev: usize) -> String {
+    format!(
+        "{}trailer\n<< /Size 2 /Root 1 0 R /Prev {prev:010} >>\n",
+        catalog_xref()
+    )
+}
+
+#[test]
+fn a_startxref_past_the_end_of_the_file_is_a_typed_error() {
+    for claimed in ["999999", "18446744073709551615"] {
+        let input = format!(
+            "{HEAD}{CATALOG}{}trailer\n<< /Size 2 /Root 1 0 R >>\nstartxref\n{claimed}\n%%EOF\n",
+            catalog_xref()
+        );
+        let result = measured(|| parse(input.as_bytes()));
+        let expected = format!("cannot locate xref at {claimed}");
+        assert!(
+            matches!(&result, Err(Error::MalformedPdf { message, .. }) if *message == expected),
+            "{claimed}: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn a_prev_pointing_at_its_own_section_ends_the_chain() {
+    let xref = HEAD.len() + CATALOG.len();
+    let input = format!(
+        "{HEAD}{CATALOG}{}trailer\n<< /Size 2 /Root 1 0 R /Prev {xref} >>\nstartxref\n{xref}\n%%EOF\n",
+        catalog_xref()
+    );
+    let document = measured(|| parse(input.as_bytes())).unwrap();
+    assert_eq!(document.objects.len(), 1);
+    assert_eq!(document.xref.unwrap().entries.len(), 2);
+    let trailer = document.trailer.unwrap();
+    assert_eq!(trailer.get(b"Prev"), Some(&Value::Integer(xref as i64)));
+}
+
+#[test]
+fn a_prev_loop_between_two_sections_reads_each_once() {
+    // The first section's /Prev names the second, and the second's names
+    // the first. The fixed-width /Prev keeps the first section's length
+    // independent of the offset it holds.
+    let first = HEAD.len() + CATALOG.len();
+    let second = first + section_with_prev(0).len();
+    let input = format!(
+        "{HEAD}{CATALOG}{}xref\n0 1\n0000000000 65535 f \ntrailer\n<< /Size 2 /Root 1 0 R /Prev {first} >>\nstartxref\n{second}\n%%EOF\n",
+        section_with_prev(second)
+    );
+    let document = measured(|| parse(input.as_bytes())).unwrap();
+    assert_eq!(document.objects.len(), 1);
+    let oids: Vec<i64> = document
+        .xref
+        .unwrap()
+        .entries
+        .iter()
+        .map(|entry| entry.oid)
+        .collect();
+    assert_eq!(oids, [0, 1]);
+}
+
+#[test]
+fn xref_rows_past_the_largest_object_number_are_dropped() {
+    // Two rows claimed from i64::MAX: the second has no representable
+    // number and is dropped. The stray row after the subsection takes the
+    // subsection's start number, as stray rows always do.
+    let row = format!("{:010} 00000 n \n", HEAD.len());
+    let xref = HEAD.len() + CATALOG.len();
+    let input = format!(
+        "{HEAD}{CATALOG}xref\n9223372036854775807 2\n{row}{row}{row}trailer\n<< /Size 2 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n"
+    );
+    let document = measured(|| parse(input.as_bytes())).unwrap();
+    assert_eq!(document.objects.len(), 1);
+    let oids: Vec<i64> = document
+        .xref
+        .unwrap()
+        .entries
+        .iter()
+        .map(|entry| entry.oid)
+        .collect();
+    assert_eq!(oids, [i64::MAX, i64::MAX]);
 }

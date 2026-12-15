@@ -1,0 +1,27 @@
+[package]
+name = "claricle-pdf-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+arbitrary = "1"
+libfuzzer-sys = "0.4"
+claricle-pdf = { path = "../crates/pdf" }
+
+# Its own workspace, so the root workspace never builds the fuzz targets.
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "document_structured"
+path = "fuzz_targets/document_structured.rs"
+test = false
+doc = false
+bench = false
