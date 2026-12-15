@@ -1,5 +1,5 @@
 [package]
-name = "pdf"
+name = "pdfrs"
 description = "PDF document model: parse the byte structure into a typed, walkable model"
 version.workspace = true
 edition.workspace = true
