@@ -16,14 +16,21 @@ use crate::error::{Error, Result};
 use crate::model::value::Value;
 use crate::source::tokenizer::{Token, TokenKind, Tokenizer};
 
+// Arrays and dictionaries share one limit, including mixed nesting.
+const MAX_NESTING_DEPTH: usize = 64;
+
 /// The recursive-descent parser over a tokenizer.
 pub struct Parser<'a> {
     tokenizer: Tokenizer<'a>,
+    depth: usize,
 }
 
 impl<'a> Parser<'a> {
     pub fn new(tokenizer: Tokenizer<'a>) -> Self {
-        Self { tokenizer }
+        Self {
+            tokenizer,
+            depth: 0,
+        }
     }
 
     /// The byte position the tokenizer sits at — the end of the last
@@ -47,8 +54,19 @@ impl<'a> Parser<'a> {
             TokenKind::True => Value::Boolean(true),
             TokenKind::False => Value::Boolean(false),
             TokenKind::Null => Value::Null,
-            TokenKind::ArrayOpen => self.parse_array_body()?,
-            TokenKind::DictOpen => self.parse_dict_body()?,
+            TokenKind::ArrayOpen | TokenKind::DictOpen => {
+                if self.depth >= MAX_NESTING_DEPTH {
+                    return Err(Error::syntax(position, "maximum nesting depth exceeded"));
+                }
+                self.depth += 1;
+                let result = if matches!(token.kind, TokenKind::ArrayOpen) {
+                    self.parse_array_body()
+                } else {
+                    self.parse_dict_body()
+                };
+                self.depth -= 1;
+                result?
+            }
             TokenKind::Keyword(raw) => {
                 return Err(Error::syntax(
                     position,
