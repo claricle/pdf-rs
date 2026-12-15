@@ -111,12 +111,18 @@ const CATALOG: &str = "1 0 obj\n<< /Type /Catalog >>\nendobj\n";
 
 /// The xref section for CATALOG, without the trailer.
 fn catalog_xref() -> String {
-    format!("xref\n0 2\n0000000000 65535 f \n{:010} 00000 n \n", HEAD.len())
+    format!(
+        "xref\n0 2\n0000000000 65535 f \n{:010} 00000 n \n",
+        HEAD.len()
+    )
 }
 
 /// CATALOG's xref section, whose trailer's fixed-width /Prev names `prev`.
 fn section_with_prev(prev: usize) -> String {
-    format!("{}trailer\n<< /Size 2 /Root 1 0 R /Prev {prev:010} >>\n", catalog_xref())
+    format!(
+        "{}trailer\n<< /Size 2 /Root 1 0 R /Prev {prev:010} >>\n",
+        catalog_xref()
+    )
 }
 
 #[test]
