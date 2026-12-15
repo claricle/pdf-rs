@@ -1,0 +1,36 @@
+name: Sanitizers
+
+on:
+  schedule:
+    - cron: "37 3 * * *"
+  pull_request:
+    paths:
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/sanitizers.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  address-sanitizer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6
+        with:
+          repository: claricle/pdf-testsuite
+          path: pdf-testsuite
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src
+      # Rust does not support -Zsanitizer=undefined. Crate sources contain
+      # no unsafe code, so the card's conditional Miri job is not needed.
+      - name: Test with AddressSanitizer
+        run: cargo +nightly test -Zbuild-std --workspace --target x86_64-unknown-linux-gnu
+        env:
+          RUSTFLAGS: -Zsanitizer=address
+          RUSTDOCFLAGS: -Zsanitizer=address

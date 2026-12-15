@@ -5,8 +5,9 @@ on:
     - cron: "17 3 * * *"
   pull_request:
     paths:
-      - "crates/pdf/**"
+      - "crates/**"
       - "Cargo.toml"
+      - "Cargo.lock"
       - "fuzz/**"
       - ".github/workflows/fuzz.yml"
 
