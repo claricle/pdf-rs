@@ -3134,9 +3134,9 @@ fn decode_pdf_text(bytes: &[u8], loss: &mut LossReport) -> String {
         "non-ASCII PDF text bytes decoded approximately; the font encoding is not carried by the drawing model",
     );
     if bytes.starts_with(&[0xFE, 0xFF]) && bytes.len().is_multiple_of(2) {
-        let units: Vec<u16> = bytes[2..]
-            .chunks_exact(2)
-            .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+        let units: Vec<u16> = (2..bytes.len())
+            .step_by(2)
+            .map(|i| u16::from_be_bytes([bytes[i], bytes[i + 1]]))
             .collect();
         if let Ok(text) = String::from_utf16(&units) {
             return text;
