@@ -3,19 +3,32 @@
 //!
 //! The crate mirrors pdfrb's layered design: the reading layer
 //! ([`source`]) turns bytes into tokens and a COS object graph, the
-//! model layer ([`model`]) holds the values and the document facade,
+//! model layer ([`model`]) holds the values and the document facade, the
+//! page layer ([`page`]) walks the `/Pages` tree and reads page content
+//! streams, the content layer ([`content`]) parses the operator language,
 //! and [`serializer`] writes COS values back to bytes. Round-trip —
 //! parse, serialize, parse — is the correctness backbone, as in pdfrb.
-//! The Arlington-driven typed `Type::*` layer, the stream filters, the
-//! content operators, and the writer are follow-up slices.
+//!
+//! The drawing projection lives in [`eikogram`]: a page's content stream
+//! projects into the format-neutral Eikogram Drawing Model
+//! ([`::eikogram::ToDrawing`]) and a drawing lowers back onto a PDF document
+//! ([`::eikogram::FromDrawing`]). The Arlington-driven typed `Type::*` layer
+//! and the writer remain follow-up slices.
 
+pub mod content;
+pub mod eikogram;
 pub mod error;
+pub mod filters;
 pub mod model;
+pub mod page;
 pub mod serializer;
 pub mod source;
 
+pub use content::{parse_content, ContentItem, InlineImage, Operation};
+pub use eikogram::{document_to_drawing, drawing_to_document, page_to_drawing, ProjectedDrawing};
 pub use error::{Error, Result};
 pub use model::{decode_name, encode_name, Document, Object, Value};
+pub use page::Page;
 pub use serializer::{serialize, serialize_indirect};
 pub use source::{Parser, TokenKind, Tokenizer};
 
