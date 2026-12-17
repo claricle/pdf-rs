@@ -1,11 +1,15 @@
 [package]
 name = "claricle-pdf"
-description = "PDF document model: parse the byte structure into a typed, walkable model"
+description = "PDF document model (COS objects, pages, content streams) and its Eikogram drawing projection"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
+
+[dependencies]
+eikogram = "0.1.0"
+flate2 = "1"
 
 [dev-dependencies]
 serde_json = "1"

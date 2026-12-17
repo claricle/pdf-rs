@@ -1,15 +1,18 @@
-# pdf-rs
+# claricle-pdf
 
-`pdf-rs` is the Rust port of https://github.com/claricle/pdfrb[pdfrb], the
-pure-Ruby, Arlington-model-driven PDF library. It is the Rust backing engine
-for the PDF slice of the eikogram program, and it mirrors pdfrb's layered
-design:
+`claricle-pdf` (the `pdf-rs` repository) is the Rust port of
+https://github.com/claricle/pdfrb[pdfrb], the pure-Ruby,
+Arlington-model-driven PDF library. It is the Rust backing engine for the
+PDF slice of the eikogram program, and it mirrors pdfrb's layered design:
 
 [cols=",,", options="header"]
 |===
 | Layer | Owns | Here
 | Source | bytes → tokens → COS object graph | `source::Tokenizer`, `source::Parser`, `source::Source`
 | Model | COS values, the object wrapper, the document facade | `model::Value`, `model::Object`, `model::Document`
+| Page | `/Pages` tree walk, inherited attributes, content streams | `page::Page`
+| Content | content-stream operators and inline images | `content::parse_content`
+| Eikogram | PDF page ⇄ Eikogram Drawing Model | `eikogram` (`ToDrawing` / `FromDrawing`)
 | Serializer | model → PDF bytes (COS values) | `serializer`
 |===
 
@@ -40,6 +43,16 @@ mirrors `Pdfrb::Error` and its subclasses.
 - Serializes models back to bytes: canonical COS fragments, indirect
   objects with `oid gen obj` framing, `/Length` always set to the actual
   payload byte count.
+- Walks the page tree: inherited `/MediaBox`, `/CropBox`, `/Resources`, and
+  `/Rotate`, plus single or array `/Contents` streams.
+- Parses content streams into `(operator, operands)` invocations, including
+  the `BI ... ID ... EI` inline-image sequence.
+- Decodes `FlateDecode` content streams (zlib or raw deflate) and refuses
+  unsupported filters with a typed error.
+- Projects a page into the Eikogram Drawing Model and lowers a drawing back
+  into a one-page PDF (`eikogram::ToDrawing` / `eikogram::FromDrawing`, the
+  `claricle-pdf::eikogram` module), with every unrepresentable fact listed
+  in the `LossReport`.
 - Rejects malformed structure with typed errors that name the cause and
   the byte position; no input causes a panic.
 
@@ -51,5 +64,6 @@ These are pdfrb capabilities whose Rust ports are follow-up slices:
 - Incremental-update chains (multiple xref sections and the precedence walk).
 - The Arlington-driven `Type::*` semantic layer and `fn:` predicate
   validation — the data-driven heart of pdfrb.
-- The stream filter pipeline (FlateDecode, LZWDecode, ...), encryption,
-  content operators + Canvas, and the Writer (incremental file assembly).
+- The full stream filter pipeline (LZWDecode, ASCII85, predictors, ...) and
+  encryption; the content-stream `Canvas` writer and the Writer
+  (incremental file assembly).
