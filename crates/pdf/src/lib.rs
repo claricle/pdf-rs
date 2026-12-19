@@ -17,6 +17,7 @@
 
 pub mod content;
 pub mod eikogram;
+mod encryption;
 pub mod error;
 pub mod filters;
 pub mod model;
@@ -35,6 +36,11 @@ pub use source::{Parser, TokenKind, Tokenizer};
 /// Parse a complete PDF byte structure.
 pub fn parse(input: &[u8]) -> Result<Document> {
     source::Source::parse(input)
+}
+
+/// Parse a PDF, supplying a password for encrypted documents.
+pub fn parse_with_password(input: &[u8], password: &[u8]) -> Result<Document> {
+    source::Source::parse_with_password(input, password)
 }
 
 /// Parse a PDF, falling back to a scan-based cross-reference rebuild when

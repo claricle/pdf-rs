@@ -1,0 +1,106 @@
+%PDF-1.4
+%©©
+% Copyright © PDF Association
+
+%! [0] EXAMPLE | 32000-2:2020 | Appendix H | 3
+1 0 obj                                           % Catalog object used to locate everything else
+<<
+    /Type /Catalog
+    /Pages 3 0 R
+>>
+endobj
+
+2 0 obj                                           % Document Info entry
+<<
+    /Subject (Simple text string)                 % The document's subject.
+    /Title (Simple text string)                   % The document's title.
+    /CreationDate (D:20210728170141-08'00')       % The document's creation date.
+    /Author (PDF Association � 2023)              % The document's author.
+>>
+endobj
+
+3 0 obj                                           % Pages catalog, containing a single page
+<<
+    /Type /Pages
+    /Kids [ 4 0 R ]
+    /Count 1
+>>
+endobj
+
+4 0 obj                                           % Page dictionary
+<<
+    /Type /Page
+    /Parent 3 0 R
+    /MediaBox [ 0 0 400 600 ]
+    /Resources
+    <<
+        /Font
+        <<
+            /F1 5 0 R
+        >>
+    >>
+    /Contents 6 0 R
+>>
+endobj
+
+5 0 obj                                           % Font dictionary
+<<
+    /Type /Font
+    /Subtype /Type1
+    /BaseFont /Helvetica
+    /Encoding /WinAnsiEncoding
+>>
+endobj
+
+6 0 obj                                           % Page contents for page 1
+<<
+    /Length 1643
+>>
+stream
+%! [1] REPLACE | ...
+% This content stream writes "Hello 32000-2 World" and shows a number of points of interest.
+% There is no font styling in PDF, italic (or bold) is a change of font
+% There is no automatic underlining in PDF, applications need to draw lines
+% Applications will usually need to do font position calculations
+% If extracting text, spaces are not always found in text strings, they may come from changes to
+% position.
+BT
+    /F1 24 Tf                                     % Choose font F1, 24 points
+    72 300 Td                                     % Set initial x,y and set line start
+    (Hello ) Tj                                   % Show "Hello" including extra space
+    (32000-2) Tj                                  % Show "32000-2"
+    156.1 0 Td                                    % Position after implied space, relative to line
+                                                  % start
+    (Wor) Tj                                      % Show "Wor" (implied space before is just
+                                                  % visual)
+    (ld) Tj                                       % Finish word with "ld" (notice no space added)
+ET
+% Underline "32000-2". Position must be calculated by generator including scaled per-font underline
+% vertical offset
+133.3 298 m                                       % Move to start of line position
+221.4 298 l                                       % Set path to end of line position
+1.2 w                                             % Set line width suitable for size of text
+S                                                 % Stroke path
+%! [1]
+endstream
+endobj
+
+xref
+0 7
+0000000000 65535 f
+0000000099 00000 n
+0000000254 00000 n
+0000000656 00000 n
+0000000820 00000 n
+0000001089 00000 n
+0000001272 00000 n
+trailer
+<<
+    /Size 7
+    /Root 1 0 R
+    /Info 2 0 R
+>>
+startxref
+3050
+%%EOF
+%! [0]
