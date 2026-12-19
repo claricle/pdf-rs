@@ -108,6 +108,9 @@ const SRGB_ICC: &[u8] = include_bytes!(concat!(
     "/data/icc/sRGB2014.icc"
 ));
 
+/// The PDF 2.0 standard structure namespace (s14.8.6).
+const PDF2_NS: &[u8] = b"http://iso.org/pdf2/ssn";
+
 /// PDF/A-4 conformance levels (ISO 19005-4:2020).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PdfA4Level {
@@ -119,11 +122,46 @@ pub enum PdfA4Level {
     FileAttachments,
 }
 
-/// Write `document` as a PDF/A-4 file: adds the XMP metadata stream
-/// (`pdfaid:part` 4, `pdfaid:rev` 2020 and the level's
-/// `pdfaid:conformance`) and the sRGB OutputIntent to the catalog, then
-/// writes the PDF 2.0 file.
-pub fn write_pdfa4(document: &Document, level: PdfA4Level) -> Result<Vec<u8>> {
+/// WTPDF 1.0 conformance levels (the PDF Association's Well-Tagged PDF).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WtpdfLevel {
+    /// WTPDF 1.0 Reuse.
+    Reuse,
+    /// WTPDF 1.0 Accessibility.
+    Accessibility,
+}
+
+/// What a written file declares conformance to. The declarations can be
+/// combined: one PDF may be PDF/A-4 and PDF/UA-2 and WTPDF at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Conformance {
+    /// PDF/A-4 level to declare, if any.
+    pub pdfa4: Option<PdfA4Level>,
+    /// Declare PDF/UA-2 (ISO 14289-2:2024).
+    pub pdfua2: bool,
+    /// WTPDF 1.0 level to declare, if any.
+    pub wtpdf: Option<WtpdfLevel>,
+    /// The document's default natural language (catalog /Lang).
+    pub lang: &'static str,
+}
+
+impl Default for Conformance {
+    fn default() -> Self {
+        Self {
+            pdfa4: None,
+            pdfua2: false,
+            wtpdf: None,
+            lang: "en",
+        }
+    }
+}
+
+/// Write `document` as a deterministic PDF 2.0 file declaring the given
+/// conformance. Adds the XMP metadata stream, the sRGB OutputIntent and
+/// the PDF/A-4f embedded file (PDF/A-4), and a tagged structure tree in
+/// the PDF 2.0 namespace with MarkInfo, Lang and ViewerPreferences
+/// (PDF/UA-2 and WTPDF).
+pub fn write_conforming(document: &Document, conformance: Conformance) -> Result<Vec<u8>> {
     let mut document = document.clone();
     let root_oid = match document
         .trailer
@@ -133,15 +171,22 @@ pub fn write_pdfa4(document: &Document, level: PdfA4Level) -> Result<Vec<u8>> {
         Some(Value::Reference { oid, .. }) => *oid,
         _ => {
             return Err(Error::Serialize {
-                message: "PDF/A-4 needs a trailer /Root reference".into(),
+                message: "a conforming file needs a trailer /Root reference".into(),
             })
         }
     };
-    let next_oid = document.objects.keys().copied().max().unwrap_or(0) + 1;
-    let metadata_oid = next_oid;
-    let icc_oid = next_oid + 1;
+    let needs_tagging = conformance.pdfua2 || conformance.wtpdf.is_some();
+    let catalog_has_struct = document
+        .objects
+        .get(&root_oid)
+        .is_some_and(|object| object.value.get(b"StructTreeRoot").is_some());
 
-    let xmp = xmp_metadata(level);
+    let mut next_oid = document.objects.keys().copied().max().unwrap_or(0) + 1;
+
+    // XMP metadata stream.
+    let metadata_oid = next_oid;
+    next_oid += 1;
+    let xmp = xmp_metadata(conformance);
     document.insert(Object::indirect(
         Value::Stream {
             dict: vec![
@@ -153,22 +198,32 @@ pub fn write_pdfa4(document: &Document, level: PdfA4Level) -> Result<Vec<u8>> {
         metadata_oid,
         0,
     ));
-    document.insert(Object::indirect(
-        Value::Stream {
-            dict: vec![(Value::name(b"N"), Value::Integer(3))],
-            bytes: SRGB_ICC.to_vec(),
-        },
-        icc_oid,
-        0,
-    ));
+
+    // sRGB OutputIntent (PDF/A-4).
+    let mut icc_oid = None;
+    if conformance.pdfa4.is_some() {
+        let oid = next_oid;
+        next_oid += 1;
+        document.insert(Object::indirect(
+            Value::Stream {
+                dict: vec![(Value::name(b"N"), Value::Integer(3))],
+                bytes: SRGB_ICC.to_vec(),
+            },
+            oid,
+            0,
+        ));
+        icc_oid = Some(oid);
+    }
 
     // PDF/A-4f requires an /EmbeddedFiles entry in the catalog's name
     // dictionary (rule 6.9-5): one small embedded file plus its file
     // specification.
     let mut filespec_oid = None;
-    if level == PdfA4Level::FileAttachments {
-        let attachment_oid = next_oid + 2;
-        let spec_oid = next_oid + 3;
+    if conformance.pdfa4 == Some(PdfA4Level::FileAttachments) {
+        let attachment_oid = next_oid;
+        next_oid += 1;
+        let spec_oid = next_oid;
+        next_oid += 1;
         document.insert(Object::indirect(
             Value::Stream {
                 dict: vec![
@@ -204,6 +259,65 @@ pub fn write_pdfa4(document: &Document, level: PdfA4Level) -> Result<Vec<u8>> {
         filespec_oid = Some(spec_oid);
     }
 
+    // Tagged structure for PDF/UA-2 and WTPDF: a StructTreeRoot with a
+    // Document element in the PDF 2.0 standard structure namespace, when
+    // the catalog does not already carry a structure tree.
+    let mut struct_root_oid = None;
+    if needs_tagging && !catalog_has_struct {
+        let ns_oid = next_oid;
+        next_oid += 1;
+        let elem_oid = next_oid;
+        next_oid += 1;
+        let root = next_oid;
+        document.insert(Object::indirect(
+            Value::Dictionary(vec![
+                (Value::name(b"Type"), Value::name(b"Namespace")),
+                (Value::name(b"NS"), Value::string(PDF2_NS)),
+            ]),
+            ns_oid,
+            0,
+        ));
+        document.insert(Object::indirect(
+            Value::Dictionary(vec![
+                (Value::name(b"Type"), Value::name(b"StructElem")),
+                (Value::name(b"S"), Value::name(b"Document")),
+                (
+                    Value::name(b"NS"),
+                    Value::Reference {
+                        oid: ns_oid,
+                        gen: 0,
+                    },
+                ),
+                (Value::name(b"P"), Value::Reference { oid: root, gen: 0 }),
+                (Value::name(b"K"), Value::Array(vec![])),
+            ]),
+            elem_oid,
+            0,
+        ));
+        document.insert(Object::indirect(
+            Value::Dictionary(vec![
+                (Value::name(b"Type"), Value::name(b"StructTreeRoot")),
+                (
+                    Value::name(b"K"),
+                    Value::Array(vec![Value::Reference {
+                        oid: elem_oid,
+                        gen: 0,
+                    }]),
+                ),
+                (
+                    Value::name(b"Namespaces"),
+                    Value::Array(vec![Value::Reference {
+                        oid: ns_oid,
+                        gen: 0,
+                    }]),
+                ),
+            ]),
+            root,
+            0,
+        ));
+        struct_root_oid = Some(root);
+    }
+
     let catalog = document
         .objects
         .get_mut(&root_oid)
@@ -216,7 +330,14 @@ pub fn write_pdfa4(document: &Document, level: PdfA4Level) -> Result<Vec<u8>> {
         });
     };
     entries.retain(|(key, _)| {
-        !matches!(key, Value::Name(name) if name == b"Metadata" || name == b"OutputIntents")
+        !matches!(key, Value::Name(name)
+            if name == b"Metadata"
+                || name == b"OutputIntents"
+                || (struct_root_oid.is_some()
+                    && (name == b"StructTreeRoot"
+                        || name == b"MarkInfo"
+                        || name == b"Lang"
+                        || name == b"ViewerPreferences")))
     });
     entries.push((
         Value::name(b"Metadata"),
@@ -225,26 +346,45 @@ pub fn write_pdfa4(document: &Document, level: PdfA4Level) -> Result<Vec<u8>> {
             gen: 0,
         },
     ));
-    entries.push((
-        Value::name(b"OutputIntents"),
-        Value::Array(vec![Value::Dictionary(vec![
-            (Value::name(b"Type"), Value::name(b"OutputIntent")),
-            (Value::name(b"S"), Value::name(b"GTS_PDFA1")),
-            (
-                Value::name(b"OutputConditionIdentifier"),
-                Value::string(b"sRGB"),
-            ),
-            (Value::name(b"Info"), Value::string(b"sRGB")),
-            (
-                Value::name(b"DestOutputProfile"),
-                Value::Reference {
-                    oid: icc_oid,
-                    gen: 0,
-                },
-            ),
-        ])]),
-    ));
-
+    if let Some(icc_oid) = icc_oid {
+        entries.push((
+            Value::name(b"OutputIntents"),
+            Value::Array(vec![Value::Dictionary(vec![
+                (Value::name(b"Type"), Value::name(b"OutputIntent")),
+                (Value::name(b"S"), Value::name(b"GTS_PDFA1")),
+                (
+                    Value::name(b"OutputConditionIdentifier"),
+                    Value::string(b"sRGB"),
+                ),
+                (Value::name(b"Info"), Value::string(b"sRGB")),
+                (
+                    Value::name(b"DestOutputProfile"),
+                    Value::Reference {
+                        oid: icc_oid,
+                        gen: 0,
+                    },
+                ),
+            ])]),
+        ));
+    }
+    if let Some(root) = struct_root_oid {
+        entries.push((
+            Value::name(b"StructTreeRoot"),
+            Value::Reference { oid: root, gen: 0 },
+        ));
+        entries.push((
+            Value::name(b"MarkInfo"),
+            Value::Dictionary(vec![(Value::name(b"Marked"), Value::Boolean(true))]),
+        ));
+        entries.push((Value::name(b"Lang"), Value::string(conformance.lang)));
+        entries.push((
+            Value::name(b"ViewerPreferences"),
+            Value::Dictionary(vec![(
+                Value::name(b"DisplayDocTitle"),
+                Value::Boolean(true),
+            )]),
+        ));
+    }
     if let Some(spec_oid) = filespec_oid {
         entries.push((
             Value::name(b"Names"),
@@ -267,11 +407,61 @@ pub fn write_pdfa4(document: &Document, level: PdfA4Level) -> Result<Vec<u8>> {
     write(&document)
 }
 
-fn xmp_metadata(level: PdfA4Level) -> String {
-    let conformance = match level {
-        PdfA4Level::Basic => "",
-        PdfA4Level::Engineering => "\n   <pdfaid:conformance>E</pdfaid:conformance>",
-        PdfA4Level::FileAttachments => "\n   <pdfaid:conformance>F</pdfaid:conformance>",
+/// Write `document` as a PDF/A-4 file (ISO 19005-4:2020).
+pub fn write_pdfa4(document: &Document, level: PdfA4Level) -> Result<Vec<u8>> {
+    write_conforming(
+        document,
+        Conformance {
+            pdfa4: Some(level),
+            ..Conformance::default()
+        },
+    )
+}
+
+/// Write `document` as a PDF/UA-2 file (ISO 14289-2:2024).
+pub fn write_pdfua2(document: &Document) -> Result<Vec<u8>> {
+    write_conforming(
+        document,
+        Conformance {
+            pdfua2: true,
+            ..Conformance::default()
+        },
+    )
+}
+
+/// Write `document` as a WTPDF 1.0 file.
+pub fn write_wtpdf(document: &Document, level: WtpdfLevel) -> Result<Vec<u8>> {
+    write_conforming(
+        document,
+        Conformance {
+            wtpdf: Some(level),
+            ..Conformance::default()
+        },
+    )
+}
+
+fn xmp_metadata(conformance: Conformance) -> String {
+    let pdfa = match conformance.pdfa4 {
+        Some(PdfA4Level::Basic) => {
+            "\n   <pdfaid:part>4</pdfaid:part>\n   <pdfaid:rev>2020</pdfaid:rev>".to_string()
+        }
+        Some(PdfA4Level::Engineering) => "\n   <pdfaid:part>4</pdfaid:part>\n   <pdfaid:rev>2020</pdfaid:rev>\n   <pdfaid:conformance>E</pdfaid:conformance>".to_string(),
+        Some(PdfA4Level::FileAttachments) => "\n   <pdfaid:part>4</pdfaid:part>\n   <pdfaid:rev>2020</pdfaid:rev>\n   <pdfaid:conformance>F</pdfaid:conformance>".to_string(),
+        None => String::new(),
+    };
+    let pdfua = if conformance.pdfua2 {
+        "\n   <pdfuaid:part>2</pdfuaid:part>\n   <pdfuaid:rev>2024</pdfuaid:rev>"
+    } else {
+        ""
+    };
+    let wtpdf = match conformance.wtpdf {
+        Some(WtpdfLevel::Reuse) => {
+            r#"  <rdf:Description rdf:about="" xmlns:pdfd="http://pdfa.org/declarations/"><pdfd:declarations><rdf:Bag><rdf:li rdf:parseType="Resource"><pdfd:conformsTo>http://pdfa.org/declarations/wtpdf#reuse1.0</pdfd:conformsTo></rdf:li></rdf:Bag></pdfd:declarations></rdf:Description>"#
+        }
+        Some(WtpdfLevel::Accessibility) => {
+            r#"  <rdf:Description rdf:about="" xmlns:pdfd="http://pdfa.org/declarations/"><pdfd:declarations><rdf:Bag><rdf:li rdf:parseType="Resource"><pdfd:conformsTo>http://pdfa.org/declarations/wtpdf#accessibility1.0</pdfd:conformsTo></rdf:li></rdf:Bag></pdfd:declarations></rdf:Description>"#
+        }
+        None => "",
     };
     format!(
         "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n\
@@ -279,11 +469,11 @@ fn xmp_metadata(level: PdfA4Level) -> String {
  <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n\
   <rdf:Description rdf:about=\"\"\n\
     xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\"\n\
+    xmlns:pdfuaid=\"http://www.aiim.org/pdfua/ns/id/\"\n\
     xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n\
-   <pdfaid:part>4</pdfaid:part>\n\
-   <pdfaid:rev>2020</pdfaid:rev>{conformance}\n\
-   <dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">Document</rdf:li></rdf:Alt></dc:title>\n\
+   <dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">Document</rdf:li></rdf:Alt></dc:title>{pdfa}{pdfua}\n\
   </rdf:Description>\n\
+{wtpdf}\n\
  </rdf:RDF>\n\
 </x:xmpmeta>\n\
 <?xpacket end=\"w\"?>"
@@ -460,5 +650,57 @@ mod tests {
                 .is_some();
             assert_eq!(has_embedded_files, level == PdfA4Level::FileAttachments);
         }
+    }
+
+    #[test]
+    fn pdfua2_output_tags_the_document_and_declares_ua2() {
+        let bytes = write_pdfua2(&minimal_document()).unwrap();
+        let document = parse(&bytes).unwrap();
+        let catalog = document.catalog().unwrap();
+        assert!(catalog.get(b"StructTreeRoot").is_some());
+        assert!(matches!(
+            catalog.get(b"MarkInfo").and_then(|m| m.get(b"Marked")),
+            Some(Value::Boolean(true))
+        ));
+        assert!(catalog.get(b"Lang").is_some());
+        assert!(matches!(
+            catalog
+                .get(b"ViewerPreferences")
+                .and_then(|v| v.get(b"DisplayDocTitle")),
+            Some(Value::Boolean(true))
+        ));
+        let metadata = metadata_text(&document);
+        assert!(metadata.contains("<pdfuaid:part>2</pdfuaid:part>"));
+        assert!(metadata.contains("<pdfuaid:rev>2024</pdfuaid:rev>"));
+    }
+
+    #[test]
+    fn wtpdf_output_declares_the_conformance_uri() {
+        for (level, uri) in [
+            (WtpdfLevel::Reuse, "wtpdf#reuse1.0"),
+            (WtpdfLevel::Accessibility, "wtpdf#accessibility1.0"),
+        ] {
+            let bytes = write_wtpdf(&minimal_document(), level).unwrap();
+            let document = parse(&bytes).unwrap();
+            assert!(document.catalog().unwrap().get(b"StructTreeRoot").is_some());
+            assert!(metadata_text(&document).contains(uri));
+        }
+    }
+
+    #[test]
+    fn conformance_declarations_combine() {
+        let conformance = Conformance {
+            pdfa4: Some(PdfA4Level::Basic),
+            pdfua2: true,
+            wtpdf: Some(WtpdfLevel::Accessibility),
+            ..Conformance::default()
+        };
+        let bytes = write_conforming(&minimal_document(), conformance).unwrap();
+        let document = parse(&bytes).unwrap();
+        let metadata = metadata_text(&document);
+        assert!(metadata.contains("<pdfaid:part>4</pdfaid:part>"));
+        assert!(metadata.contains("<pdfuaid:part>2</pdfuaid:part>"));
+        assert!(metadata.contains("wtpdf#accessibility1.0"));
+        assert!(document.catalog().unwrap().get(b"OutputIntents").is_some());
     }
 }
