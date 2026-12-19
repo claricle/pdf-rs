@@ -1308,6 +1308,7 @@ impl Lowerer {
 
         Document {
             version: Some("1.4".to_string()),
+            linearization: None,
             xref: None,
             objects,
             trailer: Some(trailer),
@@ -3437,6 +3438,7 @@ mod tests {
         );
         Document {
             version: Some("1.4".to_string()),
+            linearization: None,
             xref: None,
             objects,
             trailer: Some(dict(vec![

@@ -86,11 +86,34 @@ impl XrefSection {
     }
 }
 
+/// Linearization parameters (Annex F) from the first indirect object of
+/// a linearized file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Linearization {
+    /// The `/Linearized` version marker (typically "1.0").
+    pub version: String,
+    /// `/L` — the file length in bytes.
+    pub file_length: Option<i64>,
+    /// `/O` — the offset of the first page's page object.
+    pub first_page_offset: Option<i64>,
+    /// `/E` — the offset of the end of the first page.
+    pub first_page_end: Option<i64>,
+    /// `/N` — the number of pages.
+    pub page_count: Option<i64>,
+    /// `/T` — the offset of the first hint stream, when present.
+    pub hint_stream_offset: Option<i64>,
+    /// `/H` — the primary hint stream: (offset, length).
+    pub primary_hint: Option<(i64, i64)>,
+}
+
 /// The assembled object table of one file.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Document {
     /// The `%PDF-m.n` version, when a header was present.
     pub version: Option<String>,
+    /// The linearization parameters, when the first indirect object
+    /// after the header is a `/Linearized` dictionary (s7.6.2).
+    pub linearization: Option<Linearization>,
     /// The cross-reference section, when a classic table was read.
     pub xref: Option<XrefSection>,
     /// Objects by number. The generation of the winning entry is carried
