@@ -459,7 +459,7 @@ impl<'a> Builder<'a> {
     fn length(&mut self, actual: i64) -> Option<String> {
         Some(match self.g.int(0, 7) {
             0 => actual.to_string(),
-            1 => (actual + self.g.int(-8, 8)).to_string(),
+            1 => actual.saturating_add(self.g.int(-8, 8)).to_string(),
             2 => self
                 .g
                 .pick(&[i64::MAX, 999_999_999_999, 1 << 32, 1 << 40])
@@ -795,7 +795,7 @@ impl<'a> Builder<'a> {
         let (start, end) = number_span(&self.out, site + b"startxref".len());
         let current = parse_number(&self.out[start..end]).unwrap_or(0);
         let value = match self.g.int(0, 2) {
-            0 => (current + self.g.int(-64, 64)).to_string(),
+            0 => current.saturating_add(self.g.int(-64, 64)).to_string(),
             1 => self
                 .g
                 .pick(&["18446744073709551615", "99999999999", "-1", "0"])
