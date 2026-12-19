@@ -23,6 +23,7 @@ mod encryption;
 pub mod error;
 pub mod filters;
 pub mod model;
+pub mod navigation;
 pub mod page;
 pub mod serializer;
 pub mod source;
