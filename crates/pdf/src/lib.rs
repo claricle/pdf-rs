@@ -15,6 +15,7 @@
 //! ([`::eikogram::FromDrawing`]). The Arlington-driven typed `Type::*` layer
 //! and the writer remain follow-up slices.
 
+pub mod arlington;
 pub mod content;
 pub mod eikogram;
 mod encryption;
