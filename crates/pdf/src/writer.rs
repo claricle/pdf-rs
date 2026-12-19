@@ -599,6 +599,590 @@ fn is_xref_stream(object: &Object) -> bool {
     }))
 }
 
+// ---------------------------------------------------------------------------
+// Incremental updates (s7.5.6) and the linearized layout (Annex F).
+// ---------------------------------------------------------------------------
+
+/// The offset of the last `startxref` integer in `bytes`.
+fn last_startxref(bytes: &[u8]) -> Option<usize> {
+    let keyword = b"startxref";
+    let index = bytes
+        .windows(keyword.len())
+        .rposition(|window| window == keyword)?;
+    let mut cursor = index + keyword.len();
+    while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+        cursor += 1;
+    }
+    let start = cursor;
+    while cursor < bytes.len() && bytes[cursor].is_ascii_digit() {
+        cursor += 1;
+    }
+    std::str::from_utf8(&bytes[start..cursor])
+        .ok()?
+        .parse()
+        .ok()
+}
+
+/// The `/Index` array entries for a sorted list of object numbers:
+/// (first object number, count) pairs with adjacent numbers merged.
+fn index_runs(oids: &[i64]) -> Vec<i64> {
+    let mut runs = Vec::new();
+    let mut index = 0;
+    while index < oids.len() {
+        let start = oids[index];
+        let mut count = 1usize;
+        while index + count < oids.len() && oids[index + count] == start + count as i64 {
+            count += 1;
+        }
+        runs.push(start);
+        runs.push(count as i64);
+        index += count;
+    }
+    runs
+}
+
+/// The cross-reference stream data for `entries`: 1-byte type, 4-byte
+/// big-endian offset, 2-byte big-endian generation (`/W [1 4 2]`).
+fn xref_entries_data(entries: &[(i64, usize, i64)]) -> Vec<u8> {
+    let mut data = Vec::with_capacity(entries.len() * 7);
+    for (_, offset, gen) in entries {
+        data.push(1u8);
+        data.extend_from_slice(&(*offset as u32).to_be_bytes());
+        data.extend_from_slice(&(*gen as u16).to_be_bytes());
+    }
+    data
+}
+
+fn xref_stream_object(
+    oid: i64,
+    size: i64,
+    index: Vec<Value>,
+    entries: &[(i64, usize, i64)],
+    extra: Vec<(Value, Value)>,
+) -> Object {
+    let mut dict = vec![
+        (Value::name(b"Type"), Value::name(b"XRef")),
+        (Value::name(b"Size"), Value::Integer(size)),
+        (
+            Value::name(b"W"),
+            Value::Array(vec![
+                Value::Integer(1),
+                Value::Integer(4),
+                Value::Integer(2),
+            ]),
+        ),
+        (Value::name(b"Index"), Value::Array(index)),
+    ];
+    dict.extend(extra);
+    Object::indirect(
+        Value::Stream {
+            dict,
+            bytes: xref_entries_data(entries),
+        },
+        oid,
+        0,
+    )
+}
+
+fn trailer_has(entries: &[(Value, Value)], key: &[u8]) -> bool {
+    entries
+        .iter()
+        .any(|(k, _)| matches!(k, Value::Name(name) if name == key))
+}
+
+/// The trailer entries of an incremental update: the document trailer's
+/// entries minus the writer-owned keys, `/Root` and `/ID` falling back to
+/// the previous revision's trailer.
+fn update_trailer_entries(document: &Document, previous: &Document) -> Result<Vec<(Value, Value)>> {
+    let mut entries: Vec<(Value, Value)> = Vec::new();
+    let previous_trailer = previous.trailer.as_ref();
+    if let Some(Value::Dictionary(trailer)) = &document.trailer {
+        for (key, value) in trailer {
+            if let Value::Name(name) = key {
+                if OWNED_TRAILER_KEYS.contains(&name.as_slice()) {
+                    continue;
+                }
+            }
+            entries.push((key.clone(), value.clone()));
+        }
+    }
+    if !trailer_has(&entries, b"Root") {
+        let Some(root) = previous_trailer.and_then(|trailer| trailer.get(b"Root")) else {
+            return Err(Error::Serialize {
+                message: "the document has no trailer /Root".into(),
+            });
+        };
+        entries.push((Value::name(b"Root"), root.clone()));
+    }
+    if !trailer_has(&entries, b"ID") {
+        if let Some(id) = previous_trailer.and_then(|trailer| trailer.get(b"ID")) {
+            entries.push((Value::name(b"ID"), id.clone()));
+        }
+    }
+    Ok(entries)
+}
+
+/// Append an incremental update (s7.5.6) to `original`: every indirect
+/// object of `document` that is new or differs from the revision
+/// `original` parses to is written after the original bytes, followed by a
+/// cross-reference stream whose `/Prev` points at the previous revision's
+/// last cross-reference section, and a fresh `startxref`.
+pub fn write_incremental(original: &[u8], document: &Document) -> Result<Vec<u8>> {
+    let previous = crate::parse(original)?;
+    let previous_xref = last_startxref(original).ok_or_else(|| Error::Serialize {
+        message: "the original revision has no startxref".into(),
+    })?;
+
+    let mut changed: Vec<i64> = document
+        .objects
+        .iter()
+        .filter(|(_, object)| !is_xref_stream(object))
+        .filter(|(oid, object)| previous.objects.get(oid) != Some(*object))
+        .map(|(oid, _)| *oid)
+        .filter(|oid| *oid >= 0)
+        .collect();
+    changed.sort_unstable();
+
+    let highest = changed
+        .iter()
+        .copied()
+        .chain(previous.objects.keys().copied())
+        .chain(document.objects.keys().copied())
+        .max()
+        .unwrap_or(0);
+    let xref_oid = highest + 1;
+    let size = xref_oid + 1;
+
+    let mut out = original.to_vec();
+    if !out.ends_with(b"\n") {
+        out.push(b'\n');
+    }
+    let mut entries: Vec<(i64, usize, i64)> = Vec::new();
+    for oid in &changed {
+        let object = &document.objects[oid];
+        entries.push((*oid, out.len(), object.gen));
+        out.extend_from_slice(&crate::serialize_indirect(object));
+    }
+    let xref_offset = out.len();
+    entries.push((xref_oid, xref_offset, 0));
+    entries.sort_by_key(|(oid, _, _)| *oid);
+
+    let oids: Vec<i64> = entries.iter().map(|(oid, _, _)| *oid).collect();
+    let index = index_runs(&oids).into_iter().map(Value::Integer).collect();
+
+    let mut dictionary = update_trailer_entries(document, &previous)?;
+    dictionary.push((Value::name(b"Type"), Value::name(b"XRef")));
+    dictionary.push((Value::name(b"Size"), Value::Integer(size)));
+    dictionary.push((
+        Value::name(b"W"),
+        Value::Array(vec![
+            Value::Integer(1),
+            Value::Integer(4),
+            Value::Integer(2),
+        ]),
+    ));
+    dictionary.push((Value::name(b"Index"), Value::Array(index)));
+    dictionary.push((Value::name(b"Prev"), Value::Integer(previous_xref as i64)));
+
+    let xref_object = Object::indirect(
+        Value::Stream {
+            dict: dictionary,
+            bytes: xref_entries_data(&entries),
+        },
+        xref_oid,
+        0,
+    );
+    out.extend_from_slice(&crate::serialize_indirect(&xref_object));
+    out.extend_from_slice(format!("startxref\n{xref_offset}\n%%EOF\n").as_bytes());
+    Ok(out)
+}
+
+/// The fixed-size block the linearization parameter dictionary occupies
+/// (Annex F Part 2 requires it wholly within the first 1024 bytes).
+const LIN_DICT_BLOCK: usize = 512;
+
+/// The offsets a linearized layout settles on (Annex F).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct LinearLayout {
+    first_page_end: usize,
+    hint_offset: usize,
+    hint_length: usize,
+    main_xref_offset: usize,
+    total: usize,
+}
+
+struct LinearizedPlan<'a> {
+    document: &'a Document,
+    lin_oid: i64,
+    hint_oid: i64,
+    fp_xref_oid: i64,
+    main_xref_oid: i64,
+    size: i64,
+    first_page_oid: i64,
+    catalog_oid: i64,
+    closure: &'a [i64],
+    rest: &'a [i64],
+    page_count: usize,
+}
+
+fn collect_references_into(value: &Value, out: &mut Vec<i64>) {
+    match value {
+        Value::Reference { oid, .. } => out.push(*oid),
+        Value::Array(items) => {
+            for item in items {
+                collect_references_into(item, out);
+            }
+        }
+        Value::Dictionary(entries) => {
+            for (_, value) in entries {
+                collect_references_into(value, out);
+            }
+        }
+        Value::Stream { dict, .. } => {
+            for (_, value) in dict {
+                collect_references_into(value, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn is_page_or_pages(object: &Object) -> bool {
+    matches!(object.value.get(b"Type"), Some(Value::Name(name)) if name == b"Page" || name == b"Pages")
+}
+
+/// The first page and everything it references, to an arbitrary depth,
+/// except page tree nodes and other page objects (Annex F Part 6).
+fn first_page_closure(document: &Document, first_page_oid: i64) -> Vec<i64> {
+    let mut order = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut queue = std::collections::VecDeque::new();
+    seen.insert(first_page_oid);
+    queue.push_back(first_page_oid);
+    while let Some(oid) = queue.pop_front() {
+        order.push(oid);
+        let Some(object) = document.objects.get(&oid) else {
+            continue;
+        };
+        let mut references = Vec::new();
+        collect_references_into(&object.value, &mut references);
+        for reference in references {
+            if reference == first_page_oid || seen.contains(&reference) {
+                continue;
+            }
+            let Some(target) = document.objects.get(&reference) else {
+                continue;
+            };
+            if is_page_or_pages(target) {
+                continue;
+            }
+            seen.insert(reference);
+            queue.push_back(reference);
+        }
+    }
+    order
+}
+
+fn assemble_linearized(
+    plan: &LinearizedPlan<'_>,
+    layout: LinearLayout,
+) -> Result<(Vec<u8>, LinearLayout)> {
+    let document = plan.document;
+    let header = b"%PDF-2.0\n%\xE2\xE3\xCF\xD3\n";
+    let mut out = header.to_vec();
+
+    // Part 2: the linearization parameter dictionary, padded to a fixed
+    // block so the computed offsets do not move between iterations.
+    let lin_dict = Value::Dictionary(vec![
+        (Value::name(b"Linearized"), Value::Real(1.0)),
+        (Value::name(b"L"), Value::Integer(layout.total as i64)),
+        (
+            Value::name(b"H"),
+            Value::Array(vec![
+                Value::Integer(layout.hint_offset as i64),
+                Value::Integer(layout.hint_length as i64),
+            ]),
+        ),
+        (Value::name(b"O"), Value::Integer(plan.first_page_oid)),
+        (
+            Value::name(b"E"),
+            Value::Integer(layout.first_page_end as i64),
+        ),
+        (Value::name(b"N"), Value::Integer(plan.page_count as i64)),
+        (
+            Value::name(b"T"),
+            Value::Integer(layout.main_xref_offset as i64),
+        ),
+    ]);
+    let dict_bytes = crate::serialize(&lin_dict)?;
+    let mut block = format!("{} 0 obj\n", plan.lin_oid).into_bytes();
+    block.extend_from_slice(&dict_bytes);
+    block.push(b'\n');
+    let closing = b"endobj\n";
+    if block.len() + closing.len() > LIN_DICT_BLOCK {
+        return Err(Error::Serialize {
+            message: "the linearization dictionary outgrew its block".into(),
+        });
+    }
+    while block.len() + closing.len() < LIN_DICT_BLOCK {
+        block.push(b'\n');
+    }
+    block.extend_from_slice(closing);
+    out.extend_from_slice(&block);
+
+    let fp_xref_offset = out.len();
+
+    let catalog_object =
+        document
+            .objects
+            .get(&plan.catalog_oid)
+            .ok_or_else(|| Error::Serialize {
+                message: "the catalog object is missing".into(),
+            })?;
+    let catalog_bytes = crate::serialize_indirect(catalog_object);
+
+    // Part 5: the primary hint stream (empty placeholder tables; /S names
+    // the shared-object table offset).
+    let hint_object = Object::indirect(
+        Value::Stream {
+            dict: vec![(Value::name(b"S"), Value::Integer(0))],
+            bytes: Vec::new(),
+        },
+        plan.hint_oid,
+        0,
+    );
+    let hint_bytes = crate::serialize_indirect(&hint_object);
+
+    // Part 6: the first page (its object first) and its closure.
+    let closure_bytes: Vec<Vec<u8>> = plan
+        .closure
+        .iter()
+        .map(|oid| {
+            document
+                .objects
+                .get(oid)
+                .map(crate::serialize_indirect)
+                .unwrap_or_default()
+        })
+        .collect();
+
+    // Part 7/9: everything else.
+    let rest_bytes: Vec<Vec<u8>> = plan
+        .rest
+        .iter()
+        .map(|oid| {
+            document
+                .objects
+                .get(oid)
+                .map(crate::serialize_indirect)
+                .unwrap_or_default()
+        })
+        .collect();
+
+    // The first-page cross-reference stream covers the linearization
+    // dictionary, itself, the catalog, the hint stream and the closure.
+    let mut fp_oids: Vec<i64> = vec![
+        plan.lin_oid,
+        plan.fp_xref_oid,
+        plan.catalog_oid,
+        plan.hint_oid,
+    ];
+    fp_oids.extend_from_slice(plan.closure);
+    fp_oids.sort_unstable();
+    fp_oids.dedup();
+    let fp_index: Vec<Value> = index_runs(&fp_oids)
+        .into_iter()
+        .map(Value::Integer)
+        .collect();
+
+    let fp_extra = vec![
+        (
+            Value::name(b"Root"),
+            Value::Reference {
+                oid: plan.catalog_oid,
+                gen: 0,
+            },
+        ),
+        (
+            Value::name(b"Prev"),
+            Value::Integer(layout.main_xref_offset as i64),
+        ),
+    ];
+
+    // Measure the first-page cross-reference stream with zeroed entries:
+    // the entry count and the dictionary fix its serialized length.
+    let placeholder: Vec<(i64, usize, i64)> =
+        fp_oids.iter().map(|oid| (*oid, 0usize, 0i64)).collect();
+    let placeholder_object = xref_stream_object(
+        plan.fp_xref_oid,
+        plan.size,
+        fp_index.clone(),
+        &placeholder,
+        fp_extra.clone(),
+    );
+    let fp_length = crate::serialize_indirect(&placeholder_object).len();
+
+    let mut cursor = fp_xref_offset + fp_length;
+    let catalog_offset = cursor;
+    cursor += catalog_bytes.len();
+    let hint_offset = cursor;
+    cursor += hint_bytes.len();
+    let hint_length = hint_bytes.len();
+
+    let mut fp_entries: Vec<(i64, usize, i64)> = vec![
+        (plan.lin_oid, header.len(), 0),
+        (plan.fp_xref_oid, fp_xref_offset, 0),
+        (plan.catalog_oid, catalog_offset, 0),
+        (plan.hint_oid, hint_offset, 0),
+    ];
+    for (oid, bytes) in plan.closure.iter().zip(closure_bytes.iter()) {
+        let gen = document.objects.get(oid).map_or(0, |object| object.gen);
+        fp_entries.push((*oid, cursor, gen));
+        cursor += bytes.len();
+    }
+    let first_page_end = cursor;
+
+    let mut main_entries: Vec<(i64, usize, i64)> = Vec::new();
+    for (oid, bytes) in plan.rest.iter().zip(rest_bytes.iter()) {
+        let gen = document.objects.get(oid).map_or(0, |object| object.gen);
+        main_entries.push((*oid, cursor, gen));
+        cursor += bytes.len();
+    }
+    let main_xref_offset = cursor;
+
+    // Part 11: the main cross-reference stream covers every object not in
+    // the first-page table, plus itself.
+    main_entries.push((plan.main_xref_oid, main_xref_offset, 0));
+    main_entries.sort_by_key(|(oid, _, _)| *oid);
+    let main_oids: Vec<i64> = main_entries.iter().map(|(oid, _, _)| *oid).collect();
+    let main_index: Vec<Value> = index_runs(&main_oids)
+        .into_iter()
+        .map(Value::Integer)
+        .collect();
+    let main_object = xref_stream_object(
+        plan.main_xref_oid,
+        plan.size,
+        main_index,
+        &main_entries,
+        Vec::new(),
+    );
+    let main_bytes = crate::serialize_indirect(&main_object);
+    cursor += main_bytes.len();
+
+    let tail = format!("startxref\n{fp_xref_offset}\n%%EOF\n");
+    let total = cursor + tail.len();
+
+    // The real first-page cross-reference stream: same length as the
+    // placeholder because the dictionary and the entry widths are fixed.
+    fp_entries.sort_by_key(|(oid, _, _)| *oid);
+    let fp_object =
+        xref_stream_object(plan.fp_xref_oid, plan.size, fp_index, &fp_entries, fp_extra);
+    let fp_bytes = crate::serialize_indirect(&fp_object);
+    if fp_bytes.len() != fp_length {
+        return Err(Error::Serialize {
+            message: "the first-page cross-reference stream changed length".into(),
+        });
+    }
+    out.extend_from_slice(&fp_bytes);
+    out.extend_from_slice(&catalog_bytes);
+    out.extend_from_slice(&hint_bytes);
+    for bytes in &closure_bytes {
+        out.extend_from_slice(bytes);
+    }
+    for bytes in &rest_bytes {
+        out.extend_from_slice(bytes);
+    }
+    out.extend_from_slice(&main_bytes);
+    out.extend_from_slice(tail.as_bytes());
+
+    let actual = LinearLayout {
+        first_page_end,
+        hint_offset,
+        hint_length,
+        main_xref_offset,
+        total,
+    };
+    Ok((out, actual))
+}
+
+/// Write `document` in the linearized layout of Annex F: the
+/// linearization parameter dictionary is the first indirect object, a
+/// first-page cross-reference stream and a hint stream precede the first
+/// page's objects, the main cross-reference stream closes the file
+/// (linked from the first-page trailer's `/Prev`), and `startxref` points
+/// at the first-page cross-reference stream (Part 11).
+pub fn write_linearized(document: &Document) -> Result<Vec<u8>> {
+    let pages = document.pages();
+    let first_page_oid =
+        pages
+            .first()
+            .and_then(|page| page.oid())
+            .ok_or_else(|| Error::Serialize {
+                message: "a linearized file needs a page with an indirect page object".into(),
+            })?;
+    let Some(Value::Reference {
+        oid: catalog_oid, ..
+    }) = document
+        .trailer
+        .as_ref()
+        .and_then(|trailer| trailer.get(b"Root"))
+    else {
+        return Err(Error::Serialize {
+            message: "the document has no trailer /Root reference".into(),
+        });
+    };
+    let catalog_oid = *catalog_oid;
+
+    let all_oids: Vec<i64> = document
+        .objects
+        .iter()
+        .filter(|(_, object)| !is_xref_stream(object))
+        .map(|(oid, _)| *oid)
+        .filter(|oid| *oid >= 0)
+        .collect();
+    let max_oid = all_oids.iter().copied().max().unwrap_or(0);
+    let hint_oid = max_oid + 1;
+    let lin_oid = max_oid + 2;
+    let fp_xref_oid = max_oid + 3;
+    let main_xref_oid = max_oid + 4;
+    let size = main_xref_oid + 1;
+
+    let closure = first_page_closure(document, first_page_oid);
+    let closure_set: std::collections::HashSet<i64> = closure.iter().copied().collect();
+    let mut rest: Vec<i64> = all_oids
+        .iter()
+        .copied()
+        .filter(|oid| *oid != catalog_oid && !closure_set.contains(oid))
+        .collect();
+    rest.sort_unstable();
+
+    let plan = LinearizedPlan {
+        document,
+        lin_oid,
+        hint_oid,
+        fp_xref_oid,
+        main_xref_oid,
+        size,
+        first_page_oid,
+        catalog_oid,
+        closure: &closure,
+        rest: &rest,
+        page_count: pages.len(),
+    };
+
+    let mut layout = LinearLayout::default();
+    for _ in 0..8 {
+        let (bytes, actual) = assemble_linearized(&plan, layout)?;
+        if actual == layout {
+            return Ok(bytes);
+        }
+        layout = actual;
+    }
+    Err(Error::Serialize {
+        message: "the linearized layout did not converge".into(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
