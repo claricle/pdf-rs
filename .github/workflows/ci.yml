@@ -38,7 +38,7 @@ jobs:
         with:
           node-version: "22"
       - run: npm install --prefix "$RUNNER_TEMP/pdfjs" pdfjs-dist@6.5.438
-      - run: PDFJS_MODULE="$RUNNER_TEMP/pdfjs/node_modules/pdfjs-dist/legacy/build/pdf.mjs" cargo test --test pdfjs_parity --test pdfjs_navigation --test pdfjs_encryption --test pdfjs_structure
+      - run: PDFJS_MODULE="$RUNNER_TEMP/pdfjs/node_modules/pdfjs-dist/legacy/build/pdf.mjs" cargo test --test pdfjs_parity --test pdfjs_navigation --test pdfjs_encryption --test pdfjs_structure --test pdfjs_operators
 
   verapdf-conformance:
     runs-on: ubuntu-latest
@@ -70,4 +70,4 @@ jobs:
           </AutomatedInstallation>
           XML
           java -Djava.awt.headless=true -jar /tmp/verapdf-greenfield-1.30.4/verapdf-izpack-installer-1.30.4.jar /tmp/auto-install.xml
-      - run: VERAPDF_HOME=/home/runner/verapdf cargo test --test verapdf_conformance
+      - run: VERAPDF_HOME=/home/runner/verapdf cargo test --test verapdf_conformance --test verapdf_parse
