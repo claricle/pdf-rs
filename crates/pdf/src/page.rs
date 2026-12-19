@@ -26,6 +26,7 @@ pub(crate) fn deref<'a>(document: &'a Document, value: &'a Value) -> Option<&'a 
 pub struct Page<'a> {
     document: &'a Document,
     dict: &'a Value,
+    oid: Option<i64>,
     index: usize,
     media_box: Option<[f64; 4]>,
     crop_box: Option<[f64; 4]>,
@@ -37,6 +38,12 @@ impl<'a> Page<'a> {
     /// The page's zero-based position in document order.
     pub fn index(&self) -> usize {
         self.index
+    }
+
+    /// The page dictionary's object number, when the page is an
+    /// indirect object (s7.7.3.2 requires page objects to be indirect).
+    pub fn oid(&self) -> Option<i64> {
+        self.oid
     }
 
     /// The owning document.
@@ -265,6 +272,7 @@ fn walk<'a>(
         out.push(Page {
             document,
             dict: node,
+            oid: inserted,
             index,
             media_box: next.media_box,
             crop_box: next.crop_box,
