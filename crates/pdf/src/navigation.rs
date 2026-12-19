@@ -694,6 +694,131 @@ impl Document {
     }
 }
 
+/// The numbering style of a page-label range (`/S`, s12.4.2 Table 161).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageLabelStyle {
+    /// `D` — decimal Arabic numerals.
+    Decimal,
+    /// `R` — uppercase Roman numerals.
+    RomanUpper,
+    /// `r` — lowercase Roman numerals.
+    RomanLower,
+    /// `A` — uppercase letters.
+    LettersUpper,
+    /// `a` — lowercase letters.
+    LettersLower,
+    /// No `/S` entry: the label is the prefix alone.
+    PrefixOnly,
+}
+
+impl PageLabelStyle {
+    fn name(self) -> Option<Value> {
+        let raw: &[u8] = match self {
+            PageLabelStyle::Decimal => b"D",
+            PageLabelStyle::RomanUpper => b"R",
+            PageLabelStyle::RomanLower => b"r",
+            PageLabelStyle::LettersUpper => b"A",
+            PageLabelStyle::LettersLower => b"a",
+            PageLabelStyle::PrefixOnly => return None,
+        };
+        Some(Value::name(raw.to_vec()))
+    }
+}
+
+/// One labelling range (s12.4.2): the pages from `start` (a zero-based
+/// page index) up to the next range use `style`, `prefix` and
+/// `start_number`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageLabelRange {
+    /// The zero-based index of the first page in the range.
+    pub start: usize,
+    /// The numbering style of the numeric portion.
+    pub style: PageLabelStyle,
+    /// The label prefix.
+    pub prefix: String,
+    /// `/St` — the first numeric value; `None` means the default 1.
+    pub start_number: Option<i64>,
+}
+
+impl PageLabelRange {
+    /// A range starting at page `start` with numbering `style`.
+    pub fn new(start: usize, style: PageLabelStyle) -> Self {
+        Self {
+            start,
+            style,
+            prefix: String::new(),
+            start_number: None,
+        }
+    }
+
+    /// Set the label prefix (`/P`).
+    pub fn with_prefix(mut self, prefix: impl Into<String>) -> Self {
+        self.prefix = prefix.into();
+        self
+    }
+
+    /// Set the first numeric value (`/St`, at least 1).
+    pub fn with_start_number(mut self, start_number: i64) -> Self {
+        self.start_number = Some(start_number);
+        self
+    }
+
+    fn dictionary(&self) -> Value {
+        let mut entries = vec![(Value::name(b"Type"), Value::name(b"PageLabel"))];
+        if let Some(style) = self.style.name() {
+            entries.push((Value::name(b"S"), style));
+        }
+        if !self.prefix.is_empty() {
+            entries.push((Value::name(b"P"), text_string(&self.prefix)));
+        }
+        if let Some(start_number) = self.start_number {
+            entries.push((Value::name(b"St"), Value::Integer(start_number)));
+        }
+        Value::Dictionary(entries)
+    }
+}
+
+impl Document {
+    /// Set the catalog `/PageLabels` number tree (s12.4.2): each range
+    /// starts at its zero-based page index. The ranges are sorted by
+    /// start; a range must begin at page 0 and `/St` values must be at
+    /// least 1.
+    pub fn set_page_labels(&mut self, ranges: &[PageLabelRange]) -> Result<()> {
+        if ranges.is_empty() {
+            return Err(Error::Serialize {
+                message: "page labels need at least a range beginning at page 0".into(),
+            });
+        }
+        if !ranges.iter().any(|range| range.start == 0) {
+            return Err(Error::Serialize {
+                message: "the page-label number tree needs a range at page 0".into(),
+            });
+        }
+        if ranges
+            .iter()
+            .any(|range| range.start_number.is_some_and(|number| number < 1))
+        {
+            return Err(Error::Serialize {
+                message: "a page-label /St value must be at least 1".into(),
+            });
+        }
+        let mut sorted: Vec<&PageLabelRange> = ranges.iter().collect();
+        sorted.sort_by_key(|range| range.start);
+        let mut nums = Vec::with_capacity(sorted.len() * 2);
+        for range in sorted {
+            nums.push(Value::Integer(range.start as i64));
+            nums.push(range.dictionary());
+        }
+        let catalog = catalog_entries_mut(self)?;
+        push_unique(
+            catalog,
+            b"PageLabels",
+            Value::Dictionary(vec![(Value::name(b"Nums"), Value::Array(nums))]),
+        );
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1015,6 +1140,60 @@ mod tests {
                 Value::Null,
             ]))
         );
+    }
+
+    #[test]
+    fn page_labels_build_the_number_tree() {
+        let mut document = two_page_document();
+        document
+            .set_page_labels(&[
+                PageLabelRange::new(1, PageLabelStyle::Decimal)
+                    .with_prefix("A-")
+                    .with_start_number(8),
+                PageLabelRange::new(0, PageLabelStyle::RomanLower),
+            ])
+            .unwrap();
+        let bytes = write(&document).unwrap();
+        let reparsed = parse(&bytes).unwrap();
+        assert_eq!(
+            reparsed.catalog().unwrap().get(b"PageLabels"),
+            Some(&Value::Dictionary(vec![(
+                Value::name(b"Nums"),
+                Value::Array(vec![
+                    Value::Integer(0),
+                    Value::Dictionary(vec![
+                        (Value::name(b"Type"), Value::name(b"PageLabel")),
+                        (Value::name(b"S"), Value::name(b"r")),
+                    ]),
+                    Value::Integer(1),
+                    Value::Dictionary(vec![
+                        (Value::name(b"Type"), Value::name(b"PageLabel")),
+                        (Value::name(b"S"), Value::name(b"D")),
+                        (Value::name(b"P"), Value::LiteralString(b"A-".to_vec())),
+                        (Value::name(b"St"), Value::Integer(8)),
+                    ]),
+                ])
+            )]))
+        );
+    }
+
+    #[test]
+    fn page_labels_need_a_range_at_page_zero() {
+        let mut document = two_page_document();
+        assert!(matches!(
+            document.set_page_labels(&[PageLabelRange::new(1, PageLabelStyle::Decimal)]),
+            Err(Error::Serialize { .. })
+        ));
+        assert!(matches!(
+            document.set_page_labels(&[]),
+            Err(Error::Serialize { .. })
+        ));
+        assert!(matches!(
+            document.set_page_labels(&[
+                PageLabelRange::new(0, PageLabelStyle::Decimal).with_start_number(0)
+            ]),
+            Err(Error::Serialize { .. })
+        ));
     }
 
     #[test]

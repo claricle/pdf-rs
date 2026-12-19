@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 
 use md5::{Digest, Md5};
 
+use crate::encryption::{EncryptionOptions, EncryptionWriter};
 use crate::error::{Error, Result};
 use crate::model::{Document, Object, Value};
 
@@ -99,6 +100,76 @@ pub fn write(document: &Document) -> Result<Vec<u8>> {
 
     out.extend_from_slice(format!("startxref\n{xref_offset}\n%%EOF\n").as_bytes());
     Ok(out)
+}
+
+/// Write `document` as a PDF 2.0 file encrypted with the standard security
+/// handler, version 5 revision 6 (AES-256; s7.6.4).
+///
+/// An `/Encrypt` dictionary object carrying the Algorithm 8–10 values (O,
+/// U, OE, UE, Perms) is added and referenced from the trailer; every
+/// string and stream other than the encryption dictionary itself is
+/// encrypted per Algorithm 1.A (AES-256-CBC with a random IV prepended and
+/// PKCS#7 padding). The document metadata stream is left in the clear when
+/// `options.encrypt_metadata` is false.
+pub fn write_encrypted(document: &Document, options: &EncryptionOptions) -> Result<Vec<u8>> {
+    let writer = EncryptionWriter::new(options)?;
+    let mut document = document.clone();
+    let encrypt_oid = document.objects.keys().copied().max().unwrap_or(0) + 1;
+    document.insert(Object::indirect(writer.dictionary(), encrypt_oid, 0));
+    for (oid, object) in document.objects.iter_mut() {
+        if *oid == encrypt_oid {
+            continue;
+        }
+        encrypt_value(&writer, &mut object.value)?;
+    }
+    let Some(Value::Dictionary(entries)) = document.trailer.as_mut() else {
+        return Err(Error::Serialize {
+            message: "an encrypted file needs a trailer dictionary".into(),
+        });
+    };
+    entries.retain(|(key, _)| !matches!(key, Value::Name(name) if name == b"Encrypt"));
+    entries.push((
+        Value::name(b"Encrypt"),
+        Value::Reference {
+            oid: encrypt_oid,
+            gen: 0,
+        },
+    ));
+    write(&document)
+}
+
+fn encrypt_value(writer: &EncryptionWriter, value: &mut Value) -> Result<()> {
+    match value {
+        Value::LiteralString(bytes) | Value::HexString(bytes) => {
+            let encrypted = writer.encrypt(bytes)?;
+            *value = Value::HexString(encrypted);
+        }
+        Value::Array(items) => {
+            for item in items {
+                encrypt_value(writer, item)?;
+            }
+        }
+        Value::Dictionary(entries) => {
+            for (_, item) in entries {
+                encrypt_value(writer, item)?;
+            }
+        }
+        Value::Stream { dict, bytes } => {
+            let is_metadata = dict.iter().any(|(key, value)| {
+                matches!(key, Value::Name(name) if name == b"Type")
+                    && matches!(value, Value::Name(name) if name == b"Metadata")
+            });
+            if !is_metadata || writer.encrypts_metadata() {
+                let encrypted = writer.encrypt(bytes)?;
+                *bytes = encrypted;
+            }
+            for (_, item) in dict {
+                encrypt_value(writer, item)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 /// The sRGB ICC profile for the PDF/A OutputIntent (ICC sRGB2014, freely

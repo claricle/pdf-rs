@@ -22,6 +22,7 @@ pub mod eikogram;
 mod encryption;
 pub mod error;
 pub mod filters;
+pub mod metadata;
 pub mod model;
 pub mod navigation;
 pub mod page;
@@ -31,6 +32,7 @@ pub mod writer;
 
 pub use content::{parse_content, ContentItem, InlineImage, Operation};
 pub use eikogram::{document_to_drawing, drawing_to_document, page_to_drawing, ProjectedDrawing};
+pub use encryption::EncryptionOptions;
 pub use error::{Error, Result};
 pub use model::{decode_name, encode_name, Document, Linearization, Object, Value};
 pub use page::Page;

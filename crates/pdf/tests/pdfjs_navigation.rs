@@ -7,7 +7,9 @@
 
 use std::process::Command;
 
-use claricle_pdf::navigation::{Destination, LinkAnnotation, LinkTarget, OutlineItem};
+use claricle_pdf::navigation::{
+    Destination, LinkAnnotation, LinkTarget, OutlineItem, PageLabelRange, PageLabelStyle,
+};
 use claricle_pdf::writer::write;
 use claricle_pdf::{Document, Object, Value};
 
@@ -66,6 +68,9 @@ fn navigation_document() -> Document {
     let mut document = two_page_document();
     document
         .set_named_destinations(&[("chapter-one".to_string(), Destination::page(0))])
+        .unwrap();
+    document
+        .set_page_labels(&[PageLabelRange::new(0, PageLabelStyle::Decimal)])
         .unwrap();
     document
         .add_link_annotation(
@@ -168,4 +173,12 @@ fn pdfjs_reads_links_outlines_and_named_destinations() {
         .map(|name| name.as_str().unwrap())
         .collect();
     assert_eq!(names, vec!["chapter-one"]);
+
+    let labels: Vec<&str> = observed["pageLabels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|label| label.as_str().unwrap())
+        .collect();
+    assert_eq!(labels, vec!["1", "2"]);
 }
