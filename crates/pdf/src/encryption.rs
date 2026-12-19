@@ -67,10 +67,12 @@ impl StandardSecurityHandler {
             Some(Value::Boolean(flag)) => *flag,
             _ => true,
         };
+        // s7.6.3.3: the key length is 5 to 16 bytes; a malformed /Length is
+        // clamped rather than trusted (a larger slice would panic).
         let key_len = if version <= 1 {
             5
         } else {
-            (int(encrypt, b"Length").unwrap_or(40).max(40) / 8) as usize
+            (int(encrypt, b"Length").unwrap_or(40).max(40) / 8).clamp(5, 16) as usize
         };
         let id0: Vec<u8> = trailer
             .get(b"ID")
@@ -681,5 +683,26 @@ mod tests {
         let ciphertext = aes_cbc_encrypt_raw(&key, &iv, &data).unwrap();
         assert_ne!(ciphertext, data);
         assert_eq!(aes_cbc_decrypt_raw(&key, &iv, &ciphertext).unwrap(), data);
+    }
+
+    #[test]
+    fn a_huge_length_is_clamped_instead_of_panicking() {
+        let encrypt = Value::Dictionary(vec![
+            (Value::name(b"Filter"), Value::name(b"Standard")),
+            (Value::name(b"V"), Value::Integer(2)),
+            (Value::name(b"R"), Value::Integer(3)),
+            (Value::name(b"Length"), Value::Integer(1_000_000)),
+            (Value::name(b"O"), Value::hex_string(vec![0u8; 32])),
+            (Value::name(b"U"), Value::hex_string(vec![0u8; 32])),
+            (Value::name(b"P"), Value::Integer(-4)),
+        ]);
+        let trailer = Value::Dictionary(vec![(
+            Value::name(b"ID"),
+            Value::Array(vec![Value::string(b"id")]),
+        )]);
+        assert!(matches!(
+            StandardSecurityHandler::new(&encrypt, &trailer, b"x"),
+            Err(Error::Encryption { .. })
+        ));
     }
 }
