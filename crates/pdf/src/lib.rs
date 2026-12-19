@@ -16,6 +16,7 @@
 //! and the writer remain follow-up slices.
 
 pub mod arlington;
+pub mod conformance;
 pub mod content;
 pub mod eikogram;
 mod encryption;
