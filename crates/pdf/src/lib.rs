@@ -27,7 +27,7 @@ pub mod source;
 pub use content::{parse_content, ContentItem, InlineImage, Operation};
 pub use eikogram::{document_to_drawing, drawing_to_document, page_to_drawing, ProjectedDrawing};
 pub use error::{Error, Result};
-pub use model::{decode_name, encode_name, Document, Object, Value};
+pub use model::{decode_name, encode_name, Document, Linearization, Object, Value};
 pub use page::Page;
 pub use serializer::{serialize, serialize_indirect};
 pub use source::{Parser, TokenKind, Tokenizer};
@@ -35,6 +35,12 @@ pub use source::{Parser, TokenKind, Tokenizer};
 /// Parse a complete PDF byte structure.
 pub fn parse(input: &[u8]) -> Result<Document> {
     source::Source::parse(input)
+}
+
+/// Parse a PDF, falling back to a scan-based cross-reference rebuild when
+/// the strict reader rejects the file (pdfrb's `recover_malformed` mode).
+pub fn parse_recovering(input: &[u8]) -> Result<Document> {
+    source::Source::parse_recovering(input)
 }
 
 /// Assemble file bytes back from a parsed document.
