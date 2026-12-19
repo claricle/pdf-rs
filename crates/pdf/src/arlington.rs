@@ -7,6 +7,9 @@
 //! predicates. The definitions drive the typed layer and the field
 //! validators; they are data, not code.
 
+pub mod predicate;
+pub mod typed;
+
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
