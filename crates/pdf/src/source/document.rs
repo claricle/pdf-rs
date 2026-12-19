@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 
 use crate::error::{Error, Result};
-use crate::model::{Document, Object, Value, XrefEntryKind, XrefSection};
+use crate::model::{Document, Linearization, Object, Value, XrefEntry, XrefEntryKind, XrefSection};
 use crate::source::{Parser, Tokenizer};
 
 /// The assembled result of walking one file's bytes.
@@ -21,6 +21,7 @@ impl Source {
     pub fn parse(bytes: &[u8]) -> Result<Document> {
         let mut document = Document {
             version: header_version(bytes),
+            linearization: detect_linearization(bytes),
             ..Document::default()
         };
 
@@ -75,6 +76,31 @@ impl Source {
         read_objects(bytes, &mut document)?;
         expand_object_streams(&mut document)?;
         Ok(document)
+    }
+
+    /// Parse a file the strict reader rejects: rebuild the cross-reference
+    /// section by scanning for `N G obj` headers and recover `/Root` (and
+    /// `/Info`) from the bytes — pdfrb's `recover_malformed` mode.
+    pub fn parse_recovering(bytes: &[u8]) -> Result<Document> {
+        match Self::parse(bytes) {
+            Ok(document) => Ok(document),
+            Err(strict) => {
+                let section = recover_xref(bytes);
+                if section.entries.is_empty() {
+                    return Err(strict);
+                }
+                let mut document = Document {
+                    version: header_version(bytes),
+                    linearization: detect_linearization(bytes),
+                    xref: Some(section),
+                    trailer: recover_trailer(bytes),
+                    ..Document::default()
+                };
+                read_objects(bytes, &mut document)?;
+                expand_object_streams(&mut document)?;
+                Ok(document)
+            }
+        }
     }
 
     /// Assemble file bytes back from a document: header, objects in
@@ -552,6 +578,170 @@ fn parse_object_stream(dict: &[(Value, Value)], decoded: &[u8]) -> Option<Vec<Va
         values.push(value);
     }
     Some(values)
+}
+
+/// The linearization dictionary (s7.6.2 / Annex F) is the first indirect
+/// object after the header; a `/Linearized` key marks the file linearized.
+fn detect_linearization(bytes: &[u8]) -> Option<Linearization> {
+    let header = find_subslice(bytes, b"%PDF-")?;
+    let start = header + 5;
+    let offset = find_object_header(&bytes[start..])? + start;
+    let mut parser = Parser::new(Tokenizer::at(bytes, offset));
+    let (_, _, value) = parser.parse_indirect_object().ok()??;
+    let Value::Dictionary(dict) = value else {
+        return None;
+    };
+    let version = match dict
+        .iter()
+        .find(|(name, _)| matches!(name, Value::Name(name) if name == b"Linearized"))
+        .map(|(_, value)| value)
+    {
+        Some(Value::Integer(value)) => value.to_string(),
+        Some(Value::Real(value)) => value.to_string(),
+        Some(Value::Name(value)) => String::from_utf8_lossy(value).into_owned(),
+        _ => return None,
+    };
+    let hint = match dict
+        .iter()
+        .find(|(name, _)| matches!(name, Value::Name(name) if name == b"H"))
+        .map(|(_, value)| value)
+    {
+        Some(Value::Array(items)) if items.len() >= 2 => match (&items[0], &items[1]) {
+            (Value::Integer(offset), Value::Integer(length)) => Some((*offset, *length)),
+            _ => None,
+        },
+        _ => None,
+    };
+    Some(Linearization {
+        version,
+        file_length: dict_integer(&dict, b"L"),
+        first_page_offset: dict_integer(&dict, b"O"),
+        first_page_end: dict_integer(&dict, b"E"),
+        page_count: dict_integer(&dict, b"N"),
+        hint_stream_offset: dict_integer(&dict, b"T"),
+        primary_hint: hint,
+    })
+}
+
+/// Rebuild a cross-reference section by scanning the file for every
+/// `N G obj` header (pdfrb's `Recovery.rebuild_xref`). A later header for
+/// the same object number replaces an earlier one.
+fn recover_xref(bytes: &[u8]) -> XrefSection {
+    let mut section = XrefSection::default();
+    for (oid, gen, offset) in scan_object_headers(bytes) {
+        match section.entries.iter_mut().find(|entry| entry.oid == oid) {
+            Some(existing) => {
+                *existing = XrefEntry {
+                    oid,
+                    gen,
+                    kind: XrefEntryKind::InUse { offset },
+                };
+            }
+            None => section.add_in_use(oid, gen, offset),
+        }
+    }
+    section
+}
+
+/// Every `<oid> <gen> obj` header in the file, in byte order.
+fn scan_object_headers(bytes: &[u8]) -> Vec<(i64, i64, usize)> {
+    let mut headers = Vec::new();
+    let mut search_from = 0usize;
+    while let Some(relative) = find_subslice(&bytes[search_from..], b"obj") {
+        let at = search_from + relative;
+        if let Some(header) = parse_object_header_at(bytes, at) {
+            headers.push(header);
+        }
+        search_from = at + 3;
+    }
+    headers
+}
+
+/// Parse the `<oid> <gen> ` digits before an `obj` keyword at `obj_at`,
+/// requiring a word boundary after it.
+fn parse_object_header_at(bytes: &[u8], obj_at: usize) -> Option<(i64, i64, usize)> {
+    if bytes
+        .get(obj_at + 3)
+        .is_some_and(|byte| byte.is_ascii_alphanumeric())
+    {
+        return None;
+    }
+    let mut cursor = obj_at;
+    if cursor == 0 || !bytes[cursor - 1].is_ascii_whitespace() {
+        return None;
+    }
+    while cursor > 0 && bytes[cursor - 1].is_ascii_whitespace() {
+        cursor -= 1;
+    }
+    let gen_end = cursor;
+    while cursor > 0 && bytes[cursor - 1].is_ascii_digit() {
+        cursor -= 1;
+    }
+    if cursor == gen_end {
+        return None;
+    }
+    let gen: i64 = std::str::from_utf8(&bytes[cursor..gen_end])
+        .ok()?
+        .parse()
+        .ok()?;
+    if cursor == 0 || !bytes[cursor - 1].is_ascii_whitespace() {
+        return None;
+    }
+    while cursor > 0 && bytes[cursor - 1].is_ascii_whitespace() {
+        cursor -= 1;
+    }
+    let oid_end = cursor;
+    while cursor > 0 && bytes[cursor - 1].is_ascii_digit() {
+        cursor -= 1;
+    }
+    if cursor == oid_end {
+        return None;
+    }
+    let oid: i64 = std::str::from_utf8(&bytes[cursor..oid_end])
+        .ok()?
+        .parse()
+        .ok()?;
+    Some((oid, gen, cursor))
+}
+
+/// Recover the trailer's `/Root` (and `/Info`) from a byte scan when the
+/// trailer dictionary itself is unreadable (pdfrb's
+/// `Recovery.recover_trailer_references`).
+fn recover_trailer(bytes: &[u8]) -> Option<Value> {
+    let root = find_reference_after(bytes, b"/Root")?;
+    let mut entries = vec![(
+        Value::name(b"Root"),
+        Value::Reference {
+            oid: root.0,
+            gen: root.1,
+        },
+    )];
+    if let Some(info) = find_reference_after(bytes, b"/Info") {
+        entries.push((
+            Value::name(b"Info"),
+            Value::Reference {
+                oid: info.0,
+                gen: info.1,
+            },
+        ));
+    }
+    Some(Value::Dictionary(entries))
+}
+
+/// The first `N G R` reference following the name `key`.
+fn find_reference_after(bytes: &[u8], key: &[u8]) -> Option<(i64, i64)> {
+    let mut from = 0usize;
+    while let Some(relative) = find_subslice(&bytes[from..], key) {
+        let at = from + relative + key.len();
+        if bytes.get(at).is_some_and(|byte| byte.is_ascii_whitespace()) {
+            let mut parser = Parser::new(Tokenizer::at(bytes, at));
+            if let Ok(Some(Value::Reference { oid, gen })) = parser.parse_value() {
+                return Some((oid, gen));
+            }
+        }
+        from = at;
+    }
+    None
 }
 
 /// Find `<digits> <digits> obj` and return the offset of the first digit.
@@ -1043,6 +1233,81 @@ mod tests {
         assert_eq!(
             document.object(5, 0).unwrap().value,
             Value::Dictionary(vec![(Value::Name(b"Extra".to_vec()), Value::Integer(1))])
+        );
+    }
+
+    fn linearized_pdf() -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"%PDF-1.7\n");
+        let mut offsets = [0usize; 5];
+        offsets[1] = bytes.len();
+        bytes.extend_from_slice(
+            b"1 0 obj\n<< /Linearized 1 /L 1000 /O 9 /E 500 /N 1 /T 800 /H [900 10] >>\nendobj\n",
+        );
+        offsets[2] = bytes.len();
+        bytes.extend_from_slice(b"2 0 obj\n<< /Type /Catalog /Pages 3 0 R >>\nendobj\n");
+        offsets[3] = bytes.len();
+        bytes.extend_from_slice(b"3 0 obj\n<< /Type /Pages /Kids [4 0 R] /Count 1 >>\nendobj\n");
+        offsets[4] = bytes.len();
+        bytes.extend_from_slice(
+            b"4 0 obj\n<< /Type /Page /Parent 3 0 R /MediaBox [0 0 612 792] >>\nendobj\n",
+        );
+        let xref_position = bytes.len();
+        bytes.extend_from_slice(b"xref\n0 5\n0000000000 65535 f \n");
+        for offset in &offsets[1..] {
+            bytes.extend_from_slice(format!("{:010} 00000 n \n", offset).as_bytes());
+        }
+        bytes.extend_from_slice(
+            format!(
+                "trailer\n<< /Size 5 /Root 2 0 R >>\nstartxref\n{}\n%%EOF\n",
+                xref_position
+            )
+            .as_bytes(),
+        );
+        bytes
+    }
+
+    #[test]
+    fn a_linearized_file_reports_its_linearization_dictionary() {
+        let document = Source::parse(&linearized_pdf()).unwrap();
+        let linearization = document.linearization.as_ref().unwrap();
+        assert_eq!(linearization.version, "1");
+        assert_eq!(linearization.file_length, Some(1000));
+        assert_eq!(linearization.first_page_offset, Some(9));
+        assert_eq!(linearization.first_page_end, Some(500));
+        assert_eq!(linearization.page_count, Some(1));
+        assert_eq!(linearization.hint_stream_offset, Some(800));
+        assert_eq!(linearization.primary_hint, Some((900, 10)));
+    }
+
+    #[test]
+    fn an_ordinary_file_has_no_linearization_dictionary() {
+        assert!(Source::parse(&minimal_pdf())
+            .unwrap()
+            .linearization
+            .is_none());
+    }
+
+    #[test]
+    fn a_file_without_its_xref_is_recovered_by_scanning() {
+        // The startxref value is unreadable, but the objects and the
+        // trailer dictionary are still in the bytes.
+        let text = String::from_utf8_lossy(&minimal_pdf()).into_owned();
+        let startxref = text.rfind("startxref").unwrap() + "startxref".len();
+        let rest = &text[startxref..];
+        let trimmed = rest.trim_start();
+        let offset = startxref + (rest.len() - trimmed.len());
+        let end = offset + trimmed.find(|c: char| !c.is_ascii_digit()).unwrap();
+        let mut corrupted = text;
+        corrupted.replace_range(offset..end, "999999");
+
+        assert!(Source::parse(corrupted.as_bytes()).is_err());
+        let document = Source::parse_recovering(corrupted.as_bytes()).unwrap();
+        assert_eq!(document.pages().len(), 1);
+        assert_eq!(document.objects.len(), 3);
+        assert_eq!(
+            document.trailer.as_ref().unwrap().get(b"Root"),
+            Some(&Value::Reference { oid: 1, gen: 0 })
         );
     }
 }
