@@ -1,6 +1,8 @@
-//! Deterministic PDF 2.0 serialization: the `%PDF-2.0` header, the
-//! indirect objects in object-number order, a cross-reference stream
-//! (s7.5.8) carrying the trailer dictionary, and `startxref`.
+//! Deterministic PDF serialization: the `%PDF-` header (the document's own
+//! version, defaulting to 2.0), the indirect objects in object-number
+//! order, a cross-reference stream (s7.5.8) or, for documents before 1.5,
+//! a classic cross-reference table (s7.5.4), the trailer dictionary and
+//! `startxref`.
 //!
 //! Determinism: object order, dictionary order and the `/ID` (an MD5 of
 //! the body when the trailer has none) are all derived from the document,
@@ -30,24 +32,43 @@ const OWNED_TRAILER_KEYS: &[&[u8]] = &[
     b"XRefStm",
 ];
 
-/// Write `document` as deterministic PDF 2.0 bytes.
+/// Write `document` as deterministic bytes.
+///
+/// The header keeps the document's own `%PDF-` version when it has one
+/// (defaulting to 2.0): version 1.5 and later use a cross-reference stream
+/// (s7.5.8), earlier versions a classic cross-reference table (s7.5.4).
+/// An inherited `/Encrypt` dictionary is dropped: the document has already
+/// been decrypted by the reader, so the plain writer emits plaintext.
 pub fn write(document: &Document) -> Result<Vec<u8>> {
+    write_inner(document, false)
+}
+
+/// `keep_encrypt` is set only by [`write_encrypted`], which has just
+/// installed a fresh `/Encrypt` dictionary over already-encrypted objects.
+fn write_inner(document: &Document, keep_encrypt: bool) -> Result<Vec<u8>> {
+    let version = document
+        .version
+        .clone()
+        .unwrap_or_else(|| "2.0".to_string());
+    let encrypt_object = if keep_encrypt {
+        None
+    } else {
+        encrypt_object_oid(document)
+    };
     let mut out = Vec::new();
-    out.extend_from_slice(b"%PDF-2.0\n");
+    out.extend_from_slice(format!("%PDF-{version}\n").as_bytes());
     // The binary comment marks the file as containing binary data (s7.5.2).
     out.extend_from_slice(b"%\xE2\xE3\xCF\xD3\n");
 
     let mut oids: Vec<i64> = document
         .objects
         .iter()
+        .filter(|(oid, _)| Some(**oid) != encrypt_object)
         .filter(|(_, object)| !is_xref_stream(object))
         .map(|(oid, _)| *oid)
         .filter(|oid| *oid >= 0)
         .collect();
     oids.sort_unstable();
-
-    let xref_oid = oids.last().copied().unwrap_or(0) + 1;
-    let size = xref_oid + 1;
 
     let mut offsets: BTreeMap<i64, (usize, i64)> = BTreeMap::new();
     for oid in &oids {
@@ -56,6 +77,39 @@ pub fn write(document: &Document) -> Result<Vec<u8>> {
         out.extend_from_slice(&crate::serialize_indirect(object));
     }
 
+    if version_is_at_least(&version, 1, 5) {
+        write_xref_stream(document, &mut out, &oids, offsets, keep_encrypt)?;
+    } else {
+        write_classic_xref(document, &mut out, &oids, &offsets, keep_encrypt)?;
+    }
+    Ok(out)
+}
+
+/// "1.4", "1.7", "2.0" ... — whether `version` is at least `major.minor`.
+fn version_is_at_least(version: &str, major: u32, minor: u32) -> bool {
+    let mut parts = version.split('.');
+    let parsed_major: u32 = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+    let parsed_minor: u32 = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+    (parsed_major, parsed_minor) >= (major, minor)
+}
+
+/// The object number of the trailer `/Encrypt` dictionary, if any.
+fn encrypt_object_oid(document: &Document) -> Option<i64> {
+    match document.trailer.as_ref()?.get(b"Encrypt")? {
+        Value::Reference { oid, .. } => Some(*oid),
+        _ => None,
+    }
+}
+
+fn write_xref_stream(
+    document: &Document,
+    out: &mut Vec<u8>,
+    oids: &[i64],
+    mut offsets: BTreeMap<i64, (usize, i64)>,
+    keep_encrypt: bool,
+) -> Result<()> {
+    let xref_oid = oids.last().copied().unwrap_or(0) + 1;
+    let size = xref_oid + 1;
     let xref_offset = out.len();
     offsets.insert(xref_oid, (xref_offset, 0));
 
@@ -76,7 +130,7 @@ pub fn write(document: &Document) -> Result<Vec<u8>> {
         data.extend_from_slice(&field3.to_be_bytes());
     }
 
-    let mut entries = trailer_entries(document, &out)?;
+    let mut entries = trailer_entries(document, out, keep_encrypt)?;
     entries.push((Value::name(b"Type"), Value::name(b"XRef")));
     entries.push((Value::name(b"Size"), Value::Integer(size)));
     entries.push((
@@ -99,7 +153,37 @@ pub fn write(document: &Document) -> Result<Vec<u8>> {
     out.extend_from_slice(&crate::serialize_indirect(&xref_object));
 
     out.extend_from_slice(format!("startxref\n{xref_offset}\n%%EOF\n").as_bytes());
-    Ok(out)
+    Ok(())
+}
+
+fn write_classic_xref(
+    document: &Document,
+    out: &mut Vec<u8>,
+    oids: &[i64],
+    offsets: &BTreeMap<i64, (usize, i64)>,
+    keep_encrypt: bool,
+) -> Result<()> {
+    let xref_offset = out.len();
+    let size = oids.last().copied().unwrap_or(0) + 1;
+    out.extend_from_slice(b"xref\n");
+    out.extend_from_slice(format!("0 {size}\n").as_bytes());
+    // Each entry is exactly 20 bytes (s7.5.4): 10-digit offset, space,
+    // 5-digit generation, space, n/f, space, newline.
+    out.extend_from_slice(b"0000000000 65535 f \n");
+    for oid in 1..size {
+        match offsets.get(&oid) {
+            Some((offset, gen)) => {
+                out.extend_from_slice(format!("{offset:010} {gen:05} n \n").as_bytes());
+            }
+            None => out.extend_from_slice(b"0000000000 00000 f \n"),
+        }
+    }
+    let mut entries = trailer_entries(document, out, keep_encrypt)?;
+    entries.push((Value::name(b"Size"), Value::Integer(size)));
+    out.extend_from_slice(b"trailer\n");
+    out.extend_from_slice(&crate::serialize(&Value::Dictionary(entries))?);
+    out.extend_from_slice(format!("\nstartxref\n{xref_offset}\n%%EOF\n").as_bytes());
+    Ok(())
 }
 
 /// Write `document` as a PDF 2.0 file encrypted with the standard security
@@ -135,7 +219,8 @@ pub fn write_encrypted(document: &Document, options: &EncryptionOptions) -> Resu
             gen: 0,
         },
     ));
-    write(&document)
+    document.version = Some("2.0".to_string());
+    write_inner(&document, true)
 }
 
 fn encrypt_value(writer: &EncryptionWriter, value: &mut Value) -> Result<()> {
@@ -234,6 +319,7 @@ impl Default for Conformance {
 /// (PDF/UA-2 and WTPDF).
 pub fn write_conforming(document: &Document, conformance: Conformance) -> Result<Vec<u8>> {
     let mut document = document.clone();
+    document.version = Some("2.0".to_string());
     let root_oid = match document
         .trailer
         .as_ref()
@@ -557,12 +643,19 @@ fn xmp_metadata(conformance: Conformance) -> String {
 /// writer owns), the `/Root` requirement checked and a deterministic
 /// `/ID` added when the trailer has none (an MD5 of the body written so
 /// far, as the two-string identifier array s7.5.5 requires).
-fn trailer_entries(document: &Document, body: &[u8]) -> Result<Vec<(Value, Value)>> {
+fn trailer_entries(
+    document: &Document,
+    body: &[u8],
+    keep_encrypt: bool,
+) -> Result<Vec<(Value, Value)>> {
     let mut entries: Vec<(Value, Value)> = Vec::new();
     if let Some(Value::Dictionary(trailer)) = &document.trailer {
         for (key, value) in trailer {
             if let Value::Name(name) = key {
                 if OWNED_TRAILER_KEYS.contains(&name.as_slice()) {
+                    continue;
+                }
+                if !keep_encrypt && name == b"Encrypt" {
                     continue;
                 }
             }
