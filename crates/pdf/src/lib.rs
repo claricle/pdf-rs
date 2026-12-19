@@ -22,6 +22,7 @@ pub mod eikogram;
 mod encryption;
 pub mod error;
 pub mod filters;
+pub mod fonts;
 pub mod metadata;
 pub mod model;
 pub mod navigation;
