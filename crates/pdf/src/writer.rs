@@ -404,11 +404,11 @@ pub fn write_conforming(document: &Document, conformance: Conformance) -> Result
         !matches!(key, Value::Name(name)
             if name == b"Metadata"
                 || name == b"OutputIntents"
-                || (struct_root_oid.is_some()
-                    && (name == b"StructTreeRoot"
-                        || name == b"MarkInfo"
+                || (needs_tagging
+                    && (name == b"MarkInfo"
                         || name == b"Lang"
-                        || name == b"ViewerPreferences")))
+                        || name == b"ViewerPreferences"))
+                || (struct_root_oid.is_some() && name == b"StructTreeRoot"))
     });
     entries.push((
         Value::name(b"Metadata"),
@@ -443,6 +443,8 @@ pub fn write_conforming(document: &Document, conformance: Conformance) -> Result
             Value::name(b"StructTreeRoot"),
             Value::Reference { oid: root, gen: 0 },
         ));
+    }
+    if needs_tagging {
         entries.push((
             Value::name(b"MarkInfo"),
             Value::Dictionary(vec![(Value::name(b"Marked"), Value::Boolean(true))]),
