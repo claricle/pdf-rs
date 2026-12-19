@@ -101,6 +101,195 @@ pub fn write(document: &Document) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// The sRGB ICC profile for the PDF/A OutputIntent (ICC sRGB2014, freely
+/// distributable).
+const SRGB_ICC: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/data/icc/sRGB2014.icc"
+));
+
+/// PDF/A-4 conformance levels (ISO 19005-4:2020).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PdfA4Level {
+    /// PDF/A-4 (base).
+    Basic,
+    /// PDF/A-4e (engineering).
+    Engineering,
+    /// PDF/A-4f (file attachments).
+    FileAttachments,
+}
+
+/// Write `document` as a PDF/A-4 file: adds the XMP metadata stream
+/// (`pdfaid:part` 4, `pdfaid:rev` 2020 and the level's
+/// `pdfaid:conformance`) and the sRGB OutputIntent to the catalog, then
+/// writes the PDF 2.0 file.
+pub fn write_pdfa4(document: &Document, level: PdfA4Level) -> Result<Vec<u8>> {
+    let mut document = document.clone();
+    let root_oid = match document
+        .trailer
+        .as_ref()
+        .and_then(|trailer| trailer.get(b"Root"))
+    {
+        Some(Value::Reference { oid, .. }) => *oid,
+        _ => {
+            return Err(Error::Serialize {
+                message: "PDF/A-4 needs a trailer /Root reference".into(),
+            })
+        }
+    };
+    let next_oid = document.objects.keys().copied().max().unwrap_or(0) + 1;
+    let metadata_oid = next_oid;
+    let icc_oid = next_oid + 1;
+
+    let xmp = xmp_metadata(level);
+    document.insert(Object::indirect(
+        Value::Stream {
+            dict: vec![
+                (Value::name(b"Type"), Value::name(b"Metadata")),
+                (Value::name(b"Subtype"), Value::name(b"XML")),
+            ],
+            bytes: xmp.into_bytes(),
+        },
+        metadata_oid,
+        0,
+    ));
+    document.insert(Object::indirect(
+        Value::Stream {
+            dict: vec![(Value::name(b"N"), Value::Integer(3))],
+            bytes: SRGB_ICC.to_vec(),
+        },
+        icc_oid,
+        0,
+    ));
+
+    // PDF/A-4f requires an /EmbeddedFiles entry in the catalog's name
+    // dictionary (rule 6.9-5): one small embedded file plus its file
+    // specification.
+    let mut filespec_oid = None;
+    if level == PdfA4Level::FileAttachments {
+        let attachment_oid = next_oid + 2;
+        let spec_oid = next_oid + 3;
+        document.insert(Object::indirect(
+            Value::Stream {
+                dict: vec![
+                    (Value::name(b"Type"), Value::name(b"EmbeddedFile")),
+                    (Value::name(b"Subtype"), Value::name(b"text/plain")),
+                ],
+                bytes: b"PDF/A-4f attachment\n".to_vec(),
+            },
+            attachment_oid,
+            0,
+        ));
+        document.insert(Object::indirect(
+            Value::Dictionary(vec![
+                (Value::name(b"Type"), Value::name(b"Filespec")),
+                (Value::name(b"F"), Value::string(b"attachment.txt")),
+                (Value::name(b"UF"), Value::string(b"attachment.txt")),
+                (Value::name(b"Desc"), Value::string(b"Attachment")),
+                (Value::name(b"AFRelationship"), Value::name(b"Unspecified")),
+                (
+                    Value::name(b"EF"),
+                    Value::Dictionary(vec![(
+                        Value::name(b"F"),
+                        Value::Reference {
+                            oid: attachment_oid,
+                            gen: 0,
+                        },
+                    )]),
+                ),
+            ]),
+            spec_oid,
+            0,
+        ));
+        filespec_oid = Some(spec_oid);
+    }
+
+    let catalog = document
+        .objects
+        .get_mut(&root_oid)
+        .ok_or_else(|| Error::Serialize {
+            message: "the catalog object is missing".into(),
+        })?;
+    let Value::Dictionary(entries) = &mut catalog.value else {
+        return Err(Error::Serialize {
+            message: "the catalog is not a dictionary".into(),
+        });
+    };
+    entries.retain(|(key, _)| {
+        !matches!(key, Value::Name(name) if name == b"Metadata" || name == b"OutputIntents")
+    });
+    entries.push((
+        Value::name(b"Metadata"),
+        Value::Reference {
+            oid: metadata_oid,
+            gen: 0,
+        },
+    ));
+    entries.push((
+        Value::name(b"OutputIntents"),
+        Value::Array(vec![Value::Dictionary(vec![
+            (Value::name(b"Type"), Value::name(b"OutputIntent")),
+            (Value::name(b"S"), Value::name(b"GTS_PDFA1")),
+            (
+                Value::name(b"OutputConditionIdentifier"),
+                Value::string(b"sRGB"),
+            ),
+            (Value::name(b"Info"), Value::string(b"sRGB")),
+            (
+                Value::name(b"DestOutputProfile"),
+                Value::Reference {
+                    oid: icc_oid,
+                    gen: 0,
+                },
+            ),
+        ])]),
+    ));
+
+    if let Some(spec_oid) = filespec_oid {
+        entries.push((
+            Value::name(b"Names"),
+            Value::Dictionary(vec![(
+                Value::name(b"EmbeddedFiles"),
+                Value::Dictionary(vec![(
+                    Value::name(b"Names"),
+                    Value::Array(vec![
+                        Value::string(b"attachment.txt"),
+                        Value::Reference {
+                            oid: spec_oid,
+                            gen: 0,
+                        },
+                    ]),
+                )]),
+            )]),
+        ));
+    }
+
+    write(&document)
+}
+
+fn xmp_metadata(level: PdfA4Level) -> String {
+    let conformance = match level {
+        PdfA4Level::Basic => "",
+        PdfA4Level::Engineering => "\n   <pdfaid:conformance>E</pdfaid:conformance>",
+        PdfA4Level::FileAttachments => "\n   <pdfaid:conformance>F</pdfaid:conformance>",
+    };
+    format!(
+        "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n\
+<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n\
+ <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n\
+  <rdf:Description rdf:about=\"\"\n\
+    xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\"\n\
+    xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n\
+   <pdfaid:part>4</pdfaid:part>\n\
+   <pdfaid:rev>2020</pdfaid:rev>{conformance}\n\
+   <dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">Document</rdf:li></rdf:Alt></dc:title>\n\
+  </rdf:Description>\n\
+ </rdf:RDF>\n\
+</x:xmpmeta>\n\
+<?xpacket end=\"w\"?>"
+    )
+}
+
 /// The trailer entries copied from `document.trailer` (minus the keys the
 /// writer owns), the `/Root` requirement checked and a deterministic
 /// `/ID` added when the trailer has none (an MD5 of the body written so
@@ -229,5 +418,47 @@ mod tests {
         let mut document = minimal_document();
         document.trailer = None;
         assert!(matches!(write(&document), Err(Error::Serialize { .. })));
+    }
+
+    fn metadata_text(document: &Document) -> String {
+        let catalog = document.catalog().unwrap();
+        let Value::Reference { oid, .. } = catalog.get(b"Metadata").unwrap() else {
+            panic!("metadata is not a reference");
+        };
+        match &document.object(*oid, 0).unwrap().value {
+            Value::Stream { bytes, .. } => String::from_utf8_lossy(bytes).into_owned(),
+            other => panic!("metadata is not a stream: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn pdfa4_output_carries_metadata_and_output_intent() {
+        for level in [
+            PdfA4Level::Basic,
+            PdfA4Level::Engineering,
+            PdfA4Level::FileAttachments,
+        ] {
+            let bytes = write_pdfa4(&minimal_document(), level).unwrap();
+            let document = parse(&bytes).unwrap();
+            let catalog = document.catalog().unwrap();
+            assert!(catalog.get(b"Metadata").is_some());
+            assert!(catalog.get(b"OutputIntents").is_some());
+            let metadata = metadata_text(&document);
+            assert!(metadata.contains("<pdfaid:part>4</pdfaid:part>"));
+            assert!(metadata.contains("<pdfaid:rev>2020</pdfaid:rev>"));
+            assert_eq!(
+                metadata.contains("<pdfaid:conformance>E</pdfaid:conformance>"),
+                level == PdfA4Level::Engineering
+            );
+            assert_eq!(
+                metadata.contains("<pdfaid:conformance>F</pdfaid:conformance>"),
+                level == PdfA4Level::FileAttachments
+            );
+            let has_embedded_files = catalog
+                .get(b"Names")
+                .and_then(|names| names.get(b"EmbeddedFiles"))
+                .is_some();
+            assert_eq!(has_embedded_files, level == PdfA4Level::FileAttachments);
+        }
     }
 }
