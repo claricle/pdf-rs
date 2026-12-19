@@ -5,14 +5,27 @@ use std::collections::HashMap;
 
 use crate::model::object::Object;
 
-/// One classic cross-reference entry.
+/// The kind of one cross-reference entry: a classic table row (`n`/`f`) or
+/// a cross-reference stream field group (s7.5.8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum XrefEntryKind {
+    /// Type 0: free — the entry heads the free-object list.
+    Free { next_free: i64 },
+    /// Type 1: in use — the object is at `offset` in the file.
+    InUse { offset: usize },
+    /// Type 2: compressed — the `index`-th object inside object stream
+    /// `objstm_oid`.
+    Compressed { objstm_oid: i64, index: i64 },
+}
+
+/// One cross-reference entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct XrefEntry {
     pub oid: i64,
+    /// The generation for free / in-use entries; zero for compressed
+    /// entries (the object stream's generation is implicitly zero).
     pub gen: i64,
-    pub offset: usize,
-    /// True for an in-use entry (`n`), false for a free entry (`f`).
-    pub in_use: bool,
+    pub kind: XrefEntryKind,
 }
 
 /// One cross-reference section: the entries of one or more subsections
@@ -23,13 +36,37 @@ pub struct XrefSection {
 }
 
 impl XrefSection {
-    pub fn add(&mut self, oid: i64, gen: i64, offset: usize, in_use: bool) {
+    pub fn add_in_use(&mut self, oid: i64, gen: i64, offset: usize) {
         self.entries.push(XrefEntry {
             oid,
             gen,
-            offset,
-            in_use,
+            kind: XrefEntryKind::InUse { offset },
         });
+    }
+
+    pub fn add_free(&mut self, oid: i64, gen: i64, next_free: i64) {
+        self.entries.push(XrefEntry {
+            oid,
+            gen,
+            kind: XrefEntryKind::Free { next_free },
+        });
+    }
+
+    pub fn add_compressed(&mut self, oid: i64, objstm_oid: i64, index: i64) {
+        self.entries.push(XrefEntry {
+            oid,
+            gen: 0,
+            kind: XrefEntryKind::Compressed { objstm_oid, index },
+        });
+    }
+
+    /// Classic table convenience: one `n`/`f` row.
+    pub fn add(&mut self, oid: i64, gen: i64, offset: usize, in_use: bool) {
+        if in_use {
+            self.add_in_use(oid, gen, offset);
+        } else {
+            self.add_free(oid, gen, offset as i64);
+        }
     }
 
     /// The entry for an object number, if present.
