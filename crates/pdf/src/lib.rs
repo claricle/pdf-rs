@@ -25,6 +25,7 @@ pub mod model;
 pub mod page;
 pub mod serializer;
 pub mod source;
+pub mod writer;
 
 pub use content::{parse_content, ContentItem, InlineImage, Operation};
 pub use eikogram::{document_to_drawing, drawing_to_document, page_to_drawing, ProjectedDrawing};
