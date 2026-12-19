@@ -28,6 +28,7 @@ pub mod navigation;
 pub mod page;
 pub mod serializer;
 pub mod source;
+pub mod structure;
 pub mod writer;
 
 pub use content::{parse_content, ContentItem, InlineImage, Operation};
