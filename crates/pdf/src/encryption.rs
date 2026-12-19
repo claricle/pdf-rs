@@ -498,6 +498,167 @@ fn strip_pkcs7(mut data: Vec<u8>) -> Vec<u8> {
     data
 }
 
+fn pkcs7_pad(data: &[u8]) -> Vec<u8> {
+    let pad = 16 - (data.len() % 16);
+    let mut out = Vec::with_capacity(data.len() + pad);
+    out.extend_from_slice(data);
+    out.extend(std::iter::repeat_n(pad as u8, pad));
+    out
+}
+
+fn random_bytes(count: usize) -> Result<Vec<u8>> {
+    let mut bytes = vec![0u8; count];
+    getrandom::fill(&mut bytes).map_err(|_| Error::Encryption {
+        message: "no operating-system random source".into(),
+    })?;
+    Ok(bytes)
+}
+
+/// Options for writing a PDF 2.0 standard-security-handler encrypted file
+/// (V 5, R 6, AES-256; s7.6.4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncryptionOptions {
+    /// The user (open) password; empty for no user password.
+    pub user_password: Vec<u8>,
+    /// The owner password; empty falls back to the user password.
+    pub owner_password: Vec<u8>,
+    /// The `/P` access-permission flags (Table 22); `-4` allows everything.
+    pub permissions: i32,
+    /// Whether the document-level metadata stream is encrypted.
+    pub encrypt_metadata: bool,
+}
+
+impl Default for EncryptionOptions {
+    fn default() -> Self {
+        Self {
+            user_password: Vec::new(),
+            owner_password: Vec::new(),
+            permissions: -4,
+            encrypt_metadata: true,
+        }
+    }
+}
+
+/// The revision 6 (V 5, AES-256) writer: Algorithms 8–10 build the `/Encrypt`
+/// dictionary, and Algorithm 1.A encrypts each string and stream.
+pub(crate) struct EncryptionWriter {
+    file_key: [u8; 32],
+    encrypt_metadata: bool,
+    dictionary: Vec<(Value, Value)>,
+}
+
+/// The UTF-8 password truncated to 127 bytes (s7.6.4.3.3).
+fn r6_password(password: &[u8]) -> &[u8] {
+    &password[..password.len().min(127)]
+}
+
+impl EncryptionWriter {
+    pub(crate) fn new(options: &EncryptionOptions) -> Result<Self> {
+        let key = random_bytes(32)?;
+        let mut file_key = [0u8; 32];
+        file_key.copy_from_slice(&key);
+        let user_password = r6_password(&options.user_password);
+        let owner_password = if options.owner_password.is_empty() {
+            user_password
+        } else {
+            r6_password(&options.owner_password)
+        };
+
+        // Algorithm 8: U and UE from the user password.
+        let user_validation_salt = random_bytes(8)?;
+        let user_key_salt = random_bytes(8)?;
+        let user_hash = hash_r6(user_password, &user_validation_salt, None, 6)?;
+        let mut u = Vec::with_capacity(48);
+        u.extend_from_slice(&user_hash[..32]);
+        u.extend_from_slice(&user_validation_salt);
+        u.extend_from_slice(&user_key_salt);
+        let user_key = hash_r6(user_password, &user_key_salt, None, 6)?;
+        let ue = aes_cbc_encrypt_raw(&user_key, &[0u8; 16], &file_key)?;
+
+        // Algorithm 9: O and OE from the owner password and the 48-byte U.
+        let owner_validation_salt = random_bytes(8)?;
+        let owner_key_salt = random_bytes(8)?;
+        let owner_hash = hash_r6(owner_password, &owner_validation_salt, Some(&u), 6)?;
+        let mut o = Vec::with_capacity(48);
+        o.extend_from_slice(&owner_hash[..32]);
+        o.extend_from_slice(&owner_validation_salt);
+        o.extend_from_slice(&owner_key_salt);
+        let owner_key = hash_r6(owner_password, &owner_key_salt, Some(&u), 6)?;
+        let oe = aes_cbc_encrypt_raw(&owner_key, &[0u8; 16], &file_key)?;
+
+        // Algorithm 10: the Perms block, AES-256 ECB under the file key.
+        let mut perms_block = [0u8; 16];
+        perms_block[..4].copy_from_slice(&(options.permissions as u32).to_le_bytes());
+        perms_block[4..8].copy_from_slice(&[0xFF; 4]);
+        perms_block[8] = if options.encrypt_metadata { b'T' } else { b'F' };
+        perms_block[9..12].copy_from_slice(b"adb");
+        perms_block[12..16].copy_from_slice(&random_bytes(4)?);
+        aes_block_encrypt(&file_key, &mut perms_block)?;
+
+        let name = |text: &[u8]| Value::name(text.to_vec());
+        let dictionary = vec![
+            (name(b"Filter"), name(b"Standard")),
+            (name(b"V"), Value::Integer(5)),
+            (name(b"R"), Value::Integer(6)),
+            (name(b"Length"), Value::Integer(256)),
+            (
+                name(b"CF"),
+                Value::Dictionary(vec![(
+                    name(b"StdCF"),
+                    Value::Dictionary(vec![
+                        (name(b"Type"), name(b"CryptFilter")),
+                        (name(b"AuthEvent"), name(b"DocOpen")),
+                        (name(b"CFM"), name(b"AESV3")),
+                        (name(b"Length"), Value::Integer(32)),
+                    ]),
+                )]),
+            ),
+            (name(b"StmF"), name(b"StdCF")),
+            (name(b"StrF"), name(b"StdCF")),
+            (name(b"EFF"), name(b"StdCF")),
+            (name(b"O"), Value::hex_string(o)),
+            (name(b"U"), Value::hex_string(u)),
+            (name(b"OE"), Value::hex_string(oe)),
+            (name(b"UE"), Value::hex_string(ue)),
+            (name(b"Perms"), Value::hex_string(perms_block.to_vec())),
+            (name(b"P"), Value::Integer(i64::from(options.permissions))),
+            (
+                name(b"EncryptMetadata"),
+                Value::Boolean(options.encrypt_metadata),
+            ),
+        ];
+
+        Ok(Self {
+            file_key,
+            encrypt_metadata: options.encrypt_metadata,
+            dictionary,
+        })
+    }
+
+    pub(crate) fn dictionary(&self) -> Value {
+        Value::Dictionary(self.dictionary.clone())
+    }
+
+    pub(crate) fn encrypts_metadata(&self) -> bool {
+        self.encrypt_metadata
+    }
+
+    /// Algorithm 1.A: AES-256-CBC with PKCS#7 padding under the file key,
+    /// a fresh random 16-byte IV prepended.
+    pub(crate) fn encrypt(&self, data: &[u8]) -> Result<Vec<u8>> {
+        let mut iv = [0u8; 16];
+        getrandom::fill(&mut iv).map_err(|_| Error::Encryption {
+            message: "no operating-system random source".into(),
+        })?;
+        let padded = pkcs7_pad(data);
+        let body = aes_cbc_encrypt_raw(&self.file_key, &iv, &padded)?;
+        let mut out = Vec::with_capacity(16 + body.len());
+        out.extend_from_slice(&iv);
+        out.extend_from_slice(&body);
+        Ok(out)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

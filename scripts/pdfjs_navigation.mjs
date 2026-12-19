@@ -5,7 +5,7 @@
 // Env:   PDFJS_MODULE — path to pdfjs-dist/legacy/build/pdf.mjs
 //
 // Prints one JSON object: { numPages, annotations: [[...], ...],
-// outline: null | [...], destinationNames: [...] }.
+// outline: null | [...], destinationNames: [...], pageLabels }.
 
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -37,6 +37,7 @@ for (let number = 1; number <= document.numPages; number++) {
 
 const outline = await document.getOutline();
 const destinations = await document.getDestinations();
+const pageLabels = await document.getPageLabels();
 const destinationNames =
   destinations instanceof Map
     ? Array.from(destinations.keys())
@@ -47,6 +48,7 @@ console.log(
     annotations,
     outline,
     destinationNames: destinationNames.sort(),
+    pageLabels,
   }),
 );
 await task.destroy();
