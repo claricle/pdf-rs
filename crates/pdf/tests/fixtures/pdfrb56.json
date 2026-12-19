@@ -1,0 +1,170 @@
+{
+  "fop/1.pdf": {
+    "pages": 28
+  },
+  "fop/2.pdf": {
+    "pages": 29
+  },
+  "fop/3.pdf": {
+    "pages": 108
+  },
+  "fop/4.pdf": {
+    "pages": 24
+  },
+  "fop/a.pdf": {
+    "pages": 24
+  },
+  "fop/amd-2009.pdf": {
+    "pages": 3
+  },
+  "fop/b018-e18.pdf": {
+    "pages": 25
+  },
+  "fop/b022-e23.pdf": {
+    "pages": 7
+  },
+  "fop/collection-output.pdf": {
+    "pages": 190
+  },
+  "fop/d030.pdf": {
+    "pages": 18
+  },
+  "fop/d032.pdf": {
+    "pages": 21
+  },
+  "fop/d036-e20.pdf": {
+    "pages": 24
+  },
+  "fop/e006-e11.pdf": {
+    "pages": 26
+  },
+  "fop/g021-e17.pdf": {
+    "pages": 32
+  },
+  "fop/main.pdf": {
+    "pages": 12
+  },
+  "fop/oiml-cs-od-01.pdf": {
+    "pages": 25
+  },
+  "fop/oiml-cs-od-02.pdf": {
+    "pages": 9
+  },
+  "fop/oiml-cs-pd-01.pdf": {
+    "pages": 11
+  },
+  "fop/oiml-cs-pd-02.pdf": {
+    "pages": 9
+  },
+  "fop/oiml-cs-pd-03.pdf": {
+    "pages": 18
+  },
+  "fop/oiml-cs-pd-04.pdf": {
+    "pages": 15
+  },
+  "fop/oiml-cs-pd-07.pdf": {
+    "pages": 13
+  },
+  "fop/oiml-cs-pd-08.pdf": {
+    "pages": 9
+  },
+  "fop/oiml-cs-pd-09.pdf": {
+    "pages": 9
+  },
+  "fop/r007-e79.pdf": {
+    "pages": 14
+  },
+  "oiml-r138-e07.pdf": {
+    "pages": 12
+  },
+  "oiml/documents-b018-e18.pdf": {
+    "pages": 25
+  },
+  "oiml/documents-b022-e23.pdf": {
+    "pages": 7
+  },
+  "oiml/documents-d030.pdf": {
+    "pages": 18
+  },
+  "oiml/documents-d032.pdf": {
+    "pages": 21
+  },
+  "oiml/documents-d036-e20.pdf": {
+    "pages": 24
+  },
+  "oiml/documents-e006-e11.pdf": {
+    "pages": 26
+  },
+  "oiml/documents-g021-e17.pdf": {
+    "pages": 32
+  },
+  "oiml/documents-oiml-cs-od-01.pdf": {
+    "pages": 25
+  },
+  "oiml/documents-oiml-cs-od-02.pdf": {
+    "pages": 9
+  },
+  "oiml/documents-oiml-cs-pd-01.pdf": {
+    "pages": 11
+  },
+  "oiml/documents-oiml-cs-pd-02.pdf": {
+    "pages": 9
+  },
+  "oiml/documents-oiml-cs-pd-03.pdf": {
+    "pages": 18
+  },
+  "oiml/documents-oiml-cs-pd-04.pdf": {
+    "pages": 15
+  },
+  "oiml/documents-oiml-cs-pd-07.pdf": {
+    "pages": 13
+  },
+  "oiml/documents-oiml-cs-pd-08.pdf": {
+    "pages": 9
+  },
+  "oiml/documents-oiml-cs-pd-09.pdf": {
+    "pages": 9
+  },
+  "oiml/documents-r007-e79.pdf": {
+    "pages": 14
+  },
+  "oiml/r060-1.pdf": {
+    "pages": 28
+  },
+  "oiml/r060-2.pdf": {
+    "pages": 29
+  },
+  "oiml/r060-3.pdf": {
+    "pages": 108
+  },
+  "oiml/r060-a.pdf": {
+    "pages": 24
+  },
+  "oiml/r129-1.pdf": {
+    "pages": 37
+  },
+  "oiml/r129-2.pdf": {
+    "pages": 26
+  },
+  "oiml/r129-3.pdf": {
+    "pages": 52
+  },
+  "oiml/r129-4.pdf": {
+    "pages": 24
+  },
+  "oiml/r138-e07-amd-2009.pdf": {
+    "pages": 3
+  },
+  "oiml/r138-e07-main.pdf": {
+    "pages": 12
+  },
+  "oiml/r144-1.pdf": {
+    "pages": 28
+  },
+  "oiml/r144-2.pdf": {
+    "pages": 16
+  },
+  "oiml/r144-3.pdf": {
+    "pages": 11
+  }
+}
