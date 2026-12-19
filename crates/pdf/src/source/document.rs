@@ -5,6 +5,7 @@
 
 use std::collections::HashSet;
 
+use crate::encryption::StandardSecurityHandler;
 use crate::error::{Error, Result};
 use crate::model::{Document, Linearization, Object, Value, XrefEntry, XrefEntryKind, XrefSection};
 use crate::source::{Parser, Tokenizer};
@@ -13,12 +14,15 @@ use crate::source::{Parser, Tokenizer};
 pub struct Source;
 
 impl Source {
-    /// Read the file structure out of `bytes`: the header, the
-    /// `startxref` offset, the cross-reference section it names (classic
-    /// `xref` table or cross-reference stream, s7.5.4 / s7.5.8), the
-    /// `/Prev` chain, and every indirect object the walk reaches —
-    /// including compressed objects from object streams.
+    /// Read the file structure out of `bytes`, using the empty password
+    /// for encrypted files.
     pub fn parse(bytes: &[u8]) -> Result<Document> {
+        Self::parse_with_password(bytes, b"")
+    }
+
+    /// Read the file structure out of `bytes`, decrypting an encrypted
+    /// document with `password` (s7.6.3).
+    pub fn parse_with_password(bytes: &[u8], password: &[u8]) -> Result<Document> {
         let mut document = Document {
             version: header_version(bytes),
             linearization: detect_linearization(bytes),
@@ -74,6 +78,7 @@ impl Source {
         document.xref = Some(latest);
 
         read_objects(bytes, &mut document)?;
+        decrypt_document(&mut document, password)?;
         expand_object_streams(&mut document)?;
         Ok(document)
     }
@@ -97,6 +102,7 @@ impl Source {
                     ..Document::default()
                 };
                 read_objects(bytes, &mut document)?;
+                decrypt_document(&mut document, b"")?;
                 expand_object_streams(&mut document)?;
                 Ok(document)
             }
@@ -511,6 +517,82 @@ fn read_objects(bytes: &[u8], document: &mut Document) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Decrypt the object graph when the trailer carries `/Encrypt` (s7.6.3):
+/// verify the password and decrypt every string and stream payload except
+/// the encryption dictionary, cross-reference streams and (when
+/// `/EncryptMetadata` is false) the XMP metadata stream.
+fn decrypt_document(document: &mut Document, password: &[u8]) -> Result<()> {
+    let Some(trailer) = document.trailer.clone() else {
+        return Ok(());
+    };
+    let Some(encrypt_value) = trailer.get(b"Encrypt").cloned() else {
+        return Ok(());
+    };
+    let (encrypt_dict, encrypt_oid) = match &encrypt_value {
+        Value::Reference { oid, .. } => {
+            let Some(object) = document.object(*oid, 0) else {
+                return Err(Error::Encryption {
+                    message: format!("the /Encrypt object {oid} is missing"),
+                });
+            };
+            (object.value.clone(), Some(*oid))
+        }
+        other => (other.clone(), None),
+    };
+    let handler = StandardSecurityHandler::new(&encrypt_dict, &trailer, password)?;
+    for (oid, object) in document.objects.iter_mut() {
+        if Some(*oid) == encrypt_oid {
+            continue;
+        }
+        decrypt_value(&mut object.value, &handler, *oid, object.gen)?;
+    }
+    Ok(())
+}
+
+fn decrypt_value(
+    value: &mut Value,
+    handler: &StandardSecurityHandler,
+    oid: i64,
+    gen: i64,
+) -> Result<()> {
+    match value {
+        Value::LiteralString(bytes) | Value::HexString(bytes) => {
+            *bytes = handler.decrypt_string(bytes, oid, gen)?;
+        }
+        Value::Array(items) => {
+            for item in items {
+                decrypt_value(item, handler, oid, gen)?;
+            }
+        }
+        Value::Dictionary(entries) => {
+            for (_, item) in entries {
+                decrypt_value(item, handler, oid, gen)?;
+            }
+        }
+        Value::Stream { dict, bytes } => {
+            if is_type(dict, b"XRef") {
+                return Ok(());
+            }
+            for (_, item) in dict.iter_mut() {
+                decrypt_value(item, handler, oid, gen)?;
+            }
+            if is_type(dict, b"Metadata") && !handler.encrypts_metadata() {
+                return Ok(());
+            }
+            *bytes = handler.decrypt_stream(bytes, oid, gen)?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn is_type(dict: &[(Value, Value)], name: &[u8]) -> bool {
+    dict.iter().any(|(key, value)| {
+        matches!(key, Value::Name(key) if key == b"Type")
+            && matches!(value, Value::Name(value) if value == name)
+    })
 }
 
 /// Expand object streams (s7.5.7): for every compressed cross-reference
