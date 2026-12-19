@@ -1,0 +1,334 @@
+{
+  "annex-h/add-four-text-annotations.pdf": [
+    {
+      "BT": 1,
+      "Tm": 1,
+      "Tf": 1,
+      "Tj": 1,
+      "ET": 1
+    }
+  ],
+  "annex-h/add-three-annotations-and-update-metadata.pdf": [
+    {
+      "BT": 1,
+      "Tm": 1,
+      "Tf": 1,
+      "Tj": 1,
+      "ET": 1
+    }
+  ],
+  "annex-h/delete-two-annotations.pdf": [
+    {
+      "BT": 1,
+      "Tm": 1,
+      "Tf": 1,
+      "Tj": 1,
+      "ET": 1
+    }
+  ],
+  "annex-h/hierarchical-lists.pdf": [
+    {
+      "cm": 1,
+      "BT": 1,
+      "TL": 1,
+      "Tf": 1,
+      "BDC": 13,
+      "Tj": 13,
+      "EMC": 13,
+      "T*": 6,
+      "ET": 1
+    }
+  ],
+  "annex-h/minimal-pdf-file.pdf": [
+    {
+      "BT": 1,
+      "Tm": 1,
+      "Tf": 1,
+      "Tj": 1,
+      "ET": 1
+    }
+  ],
+  "annex-h/modify-text-of-one-annotation.pdf": [
+    {
+      "BT": 1,
+      "Tm": 1,
+      "Tf": 1,
+      "Tj": 1,
+      "ET": 1
+    }
+  ],
+  "annex-h/outline-hierarchy.pdf": [
+    {
+      "BT": 1,
+      "Tm": 1,
+      "Tf": 3,
+      "Tj": 4,
+      "Td": 3,
+      "ET": 1
+    },
+    {
+      "BT": 1,
+      "Tm": 1,
+      "Tf": 2,
+      "Tj": 2,
+      "Td": 1,
+      "ET": 1
+    },
+    {
+      "BT": 1,
+      "Tm": 1,
+      "Tf": 1,
+      "Tj": 1,
+      "ET": 1
+    }
+  ],
+  "annex-h/page-tree.pdf": [
+    {
+      "BT": 1,
+      "Tm": 1,
+      "Tf": 1,
+      "Tj": 1,
+      "ET": 1
+    },
+    {
+      "BT": 1,
+      "Tm": 1,
+      "Tf": 1,
+      "Tj": 1,
+      "ET": 1
+    },
+    {
+      "BT": 1,
+      "Tm": 1,
+      "Tf": 1,
+      "Tj": 1,
+      "ET": 1
+    },
+    {
+      "BT": 1,
+      "Tm": 1,
+      "Tf": 1,
+      "Tj": 1,
+      "ET": 1
+    },
+    {
+      "BT": 1,
+      "Tm": 1,
+      "Tf": 1,
+      "Tj": 1,
+      "ET": 1
+    },
+    {
+      "BT": 1,
+      "Tm": 1,
+      "Tf": 1,
+      "Tj": 1,
+      "ET": 1
+    },
+    {
+      "BT": 1,
+      "Tm": 1,
+      "Tf": 1,
+      "Tj": 1,
+      "ET": 1
+    },
+    {
+      "BT": 1,
+      "Tm": 1,
+      "Tf": 1,
+      "Tj": 1,
+      "ET": 1
+    },
+    {
+      "BT": 1,
+      "Tm": 1,
+      "Tf": 1,
+      "Tj": 1,
+      "ET": 1
+    },
+    {
+      "BT": 1,
+      "Tm": 1,
+      "Tf": 1,
+      "Tj": 1,
+      "ET": 1
+    },
+    {
+      "BT": 1,
+      "Tm": 1,
+      "Tf": 1,
+      "Tj": 1,
+      "ET": 1
+    },
+    {
+      "BT": 1,
+      "Tm": 1,
+      "Tf": 1,
+      "Tj": 1,
+      "ET": 1
+    },
+    {
+      "BT": 1,
+      "Tm": 1,
+      "Tf": 1,
+      "Tj": 1,
+      "ET": 1
+    },
+    {
+      "BT": 1,
+      "Tm": 1,
+      "Tf": 1,
+      "Tj": 1,
+      "ET": 1
+    },
+    {
+      "BT": 1,
+      "Tm": 1,
+      "Tf": 1,
+      "Tj": 1,
+      "ET": 1
+    },
+    {
+      "BT": 1,
+      "Tm": 1,
+      "Tf": 1,
+      "Tj": 1,
+      "ET": 1
+    },
+    {
+      "BT": 1,
+      "Tm": 1,
+      "Tf": 1,
+      "Tj": 1,
+      "ET": 1
+    }
+  ],
+  "annex-h/simple-graphics.pdf": [
+    {
+      "m": 3,
+      "l": 2,
+      "S": 2,
+      "q": 1,
+      "w": 1,
+      "d": 1,
+      "Q": 1,
+      "RG": 2,
+      "rg": 1,
+      "re": 1,
+      "B": 1,
+      "g": 1,
+      "c": 1,
+      "b": 1
+    }
+  ],
+  "annex-h/simple-text-string.pdf": [
+    {
+      "BT": 1,
+      "Tf": 1,
+      "Td": 2,
+      "Tj": 4,
+      "ET": 1,
+      "m": 1,
+      "l": 1,
+      "w": 1,
+      "S": 1
+    }
+  ],
+  "annex-h/sub-standard-structure-type.pdf": [
+    {
+      "cm": 1,
+      "BT": 1,
+      "TL": 1,
+      "Tf": 2,
+      "BDC": 5,
+      "T*": 5,
+      "Tj": 5,
+      "EMC": 5,
+      "ET": 1
+    }
+  ],
+  "annex-h/table-of-contents.pdf": [
+    {
+      "cm": 1,
+      "BT": 1,
+      "TL": 1,
+      "Tf": 1,
+      "BDC": 25,
+      "Tj": 25,
+      "EMC": 25,
+      "T*": 6,
+      "ET": 1
+    },
+    {
+      "BT": 1,
+      "Tm": 1,
+      "Tf": 1,
+      "Tj": 3,
+      "Td": 2,
+      "ET": 1
+    },
+    {
+      "BT": 1,
+      "Tm": 1,
+      "Tf": 1,
+      "Tj": 3,
+      "Td": 2,
+      "ET": 1
+    }
+  ],
+  "pdf20/conformance-4.pdf": [
+    {}
+  ],
+  "pdf20/conformance-4e.pdf": [
+    {}
+  ],
+  "pdf20/conformance-4f.pdf": [
+    {}
+  ],
+  "pdf20/conformance-ua2.pdf": [
+    {}
+  ],
+  "pdf20/conformance-wt1a.pdf": [
+    {}
+  ],
+  "pdf20/conformance-wt1r.pdf": [
+    {}
+  ],
+  "pdf20/encrypted-aes-128.pdf": {
+    "error": "NoMethodError"
+  },
+  "pdf20/encrypted-aes-256.pdf": {
+    "error": "NoMethodError"
+  },
+  "pdf20/encrypted-rc4-128.pdf": {
+    "error": "NoMethodError"
+  },
+  "pdf20/encrypted-rc4-40.pdf": {
+    "error": "NoMethodError"
+  },
+  "pdf20/writer-minimal.pdf": [
+    {}
+  ],
+  "synthetic/comments-and-whitespace.pdf": [],
+  "synthetic/empty-structures.pdf": [],
+  "synthetic/leading-garbage.pdf": [],
+  "synthetic/malformed-number.pdf": {
+    "error": "Pdfrb::Error"
+  },
+  "synthetic/minimal-classic.pdf": [
+    {}
+  ],
+  "synthetic/missing-startxref.pdf": {
+    "error": "Pdfrb::Error"
+  },
+  "synthetic/multi-subsection-xref.pdf": {
+    "error": "NoMethodError"
+  },
+  "synthetic/name-and-hex-escapes.pdf": [],
+  "synthetic/stream-scan-fallback.pdf": [],
+  "synthetic/stream-self-validating-length.pdf": [],
+  "synthetic/string-escapes.pdf": [],
+  "synthetic/unterminated-string.pdf": {
+    "error": "Pdfrb::Error"
+  }
+}
