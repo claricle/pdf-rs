@@ -28,7 +28,7 @@ pub enum StructureChild {
     /// Marked content on the element's page: an MCID (s14.7.4).
     Mcid(i64),
     /// A nested structure element.
-    Element(StructureElement),
+    Element(Box<StructureElement>),
     /// A tagged annotation: the annotation's object number (`/OBJR`,
     /// s14.7.4.3).
     Annotation(i64),
@@ -58,6 +58,11 @@ pub struct StructureElement {
     pub actual_text: Option<String>,
     /// `/Lang` — the natural language.
     pub lang: Option<String>,
+    /// `/C` — class names resolved through the structure tree's
+    /// `/ClassMap` (s14.7.2 Table 355).
+    pub classes: Vec<String>,
+    /// `/A` — an attribute dictionary (or array of dictionaries).
+    pub attributes: Option<Value>,
 }
 
 impl StructureElement {
@@ -73,6 +78,8 @@ impl StructureElement {
             alt: None,
             actual_text: None,
             lang: None,
+            classes: Vec::new(),
+            attributes: None,
         }
     }
 
@@ -99,7 +106,7 @@ impl StructureElement {
 
     /// Append a nested structure element.
     pub fn with_child(mut self, child: StructureElement) -> Self {
-        self.children.push(StructureChild::Element(child));
+        self.children.push(StructureChild::Element(Box::new(child)));
         self
     }
 
@@ -132,6 +139,18 @@ impl StructureElement {
     /// Set `/Lang`.
     pub fn with_lang(mut self, lang: impl Into<String>) -> Self {
         self.lang = Some(lang.into());
+        self
+    }
+
+    /// Append a `/C` class name (resolved through the tree's `/ClassMap`).
+    pub fn with_class(mut self, class: impl Into<String>) -> Self {
+        self.classes.push(class.into());
+        self
+    }
+
+    /// Set `/A` — the attribute dictionary (or an array of them).
+    pub fn with_attributes(mut self, attributes: Value) -> Self {
+        self.attributes = Some(attributes);
         self
     }
 }
@@ -416,6 +435,21 @@ impl Document {
             if let Some(lang) = &element.lang {
                 entries.push((Value::name(b"Lang"), text_string(lang)));
             }
+            if !element.classes.is_empty() {
+                entries.push((
+                    Value::name(b"C"),
+                    Value::Array(
+                        element
+                            .classes
+                            .iter()
+                            .map(|class| Value::name(class.as_bytes().to_vec()))
+                            .collect(),
+                    ),
+                ));
+            }
+            if let Some(attributes) = &element.attributes {
+                entries.push((Value::name(b"A"), attributes.clone()));
+            }
             self.insert(Object::indirect(
                 Value::Dictionary(entries),
                 elem_oids[index],
@@ -509,6 +543,57 @@ impl Document {
             Value::Dictionary(vec![(Value::name(b"Marked"), Value::Boolean(true))]),
         ));
         Ok(struct_tree_oid)
+    }
+}
+
+impl Document {
+    /// Set the structure tree root's `/RoleMap` (s14.7.2 Table 354):
+    /// each custom structure type name maps to a standard structure type.
+    pub fn set_role_map(&mut self, tree_oid: i64, mappings: &[(&str, &str)]) -> Result<()> {
+        let entries = structure_tree_entries(self, tree_oid)?;
+        let map: Vec<(Value, Value)> = mappings
+            .iter()
+            .map(|(from, to)| {
+                (
+                    Value::name(from.as_bytes().to_vec()),
+                    Value::name(to.as_bytes().to_vec()),
+                )
+            })
+            .collect();
+        entries.retain(|(key, _)| !matches!(key, Value::Name(name) if name == b"RoleMap"));
+        entries.push((Value::name(b"RoleMap"), Value::Dictionary(map)));
+        Ok(())
+    }
+
+    /// Set the structure tree root's `/ClassMap` (s14.7.2 Table 354):
+    /// each class name maps to an attribute dictionary (or array).
+    pub fn set_class_map(&mut self, tree_oid: i64, classes: &[(&str, Value)]) -> Result<()> {
+        let entries = structure_tree_entries(self, tree_oid)?;
+        let map: Vec<(Value, Value)> = classes
+            .iter()
+            .map(|(name, attributes)| (Value::name(name.as_bytes().to_vec()), attributes.clone()))
+            .collect();
+        entries.retain(|(key, _)| !matches!(key, Value::Name(name) if name == b"ClassMap"));
+        entries.push((Value::name(b"ClassMap"), Value::Dictionary(map)));
+        Ok(())
+    }
+}
+
+fn structure_tree_entries(
+    document: &mut Document,
+    tree_oid: i64,
+) -> Result<&mut Vec<(Value, Value)>> {
+    let object = document
+        .objects
+        .get_mut(&tree_oid)
+        .ok_or_else(|| Error::Serialize {
+            message: format!("the structure tree root {tree_oid} is missing"),
+        })?;
+    match &mut object.value {
+        Value::Dictionary(entries) => Ok(entries),
+        _ => Err(Error::Serialize {
+            message: format!("the structure tree root {tree_oid} is not a dictionary"),
+        }),
     }
 }
 
@@ -856,6 +941,59 @@ mod tests {
         assert_eq!(
             artifact("0 0 10 10 re f"),
             "/Artifact BMC\n0 0 10 10 re f\nEMC\n"
+        );
+    }
+    #[test]
+    fn role_maps_class_maps_and_attributes_round_trip() {
+        let mut document = one_page_document();
+        let root = StructureElement::new("Document").with_page(0).with_child(
+            StructureElement::new("Custom")
+                .with_mcid(0)
+                .with_class("Body")
+                .with_attributes(Value::Dictionary(vec![
+                    (Value::name(b"O"), Value::name(b"Layout")),
+                    (Value::name(b"TextAlign"), Value::name(b"Center")),
+                ])),
+        );
+        let tree_oid = document.set_structure_tree(&root).unwrap();
+        document.set_role_map(tree_oid, &[("Custom", "P")]).unwrap();
+        document
+            .set_class_map(
+                tree_oid,
+                &[(
+                    "Body",
+                    Value::Dictionary(vec![(Value::name(b"O"), Value::name(b"Layout"))]),
+                )],
+            )
+            .unwrap();
+        let bytes = write(&document).unwrap();
+        let reparsed = parse(&bytes).unwrap();
+        let tree = &reparsed.object(tree_oid, 0).unwrap().value;
+        assert_eq!(
+            tree.get(b"RoleMap").unwrap().get(b"Custom"),
+            Some(&Value::name(b"P"))
+        );
+        assert_eq!(
+            tree.get(b"ClassMap")
+                .unwrap()
+                .get(b"Body")
+                .unwrap()
+                .get(b"O"),
+            Some(&Value::name(b"Layout"))
+        );
+        let document_oid = reference(tree, 0);
+        let document_element = &reparsed.object(document_oid, 0).unwrap().value;
+        let custom = &reparsed
+            .object(reference(document_element, 0), 0)
+            .unwrap()
+            .value;
+        assert_eq!(
+            custom.get(b"C"),
+            Some(&Value::Array(vec![Value::name(b"Body")]))
+        );
+        assert_eq!(
+            custom.get(b"A").unwrap().get(b"TextAlign"),
+            Some(&Value::name(b"Center"))
         );
     }
 }
