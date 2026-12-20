@@ -1,14 +1,24 @@
-//! Font embedding for the writer (s9.5–s9.9): TrueType (`glyf`) parsing
-//! and subsetting, the Type0 / CIDFontType2 Identity-H embedding, the
-//! widths (`/W`, `/DW`, `W2` from `vmtx`/`VORG`), the `/ToUnicode` CMap
-//! and the font descriptor with the `FontFile2` subset stream.
+//! Font embedding for the writer (s9.5–s9.9): TrueType (`glyf`) and
+//! CFF-flavoured OpenType (`OTTO`) parsing and subsetting, TrueType
+//! collections (`ttcf`) face selection, the Type0 / CIDFontType2 or
+//! CIDFontType0 Identity-H embedding, the widths (`/W`, `/DW`, `W2` from
+//! `vmtx`/`VORG`), the `/ToUnicode` CMap and the font descriptor with
+//! the `FontFile2` or `FontFile3` (`/Subtype /OpenType`) subset stream.
 //!
-//! The CID of a glyph is its glyph id (Identity-H with `/CIDToGIDMap
-//! /Identity`); subsetting keeps the glyph numbering sparse, so the CIDs
-//! stay valid without a CIDToGIDMap stream.
+//! Font metadata, collection face selection and CFF subsetting come
+//! from the `fontisan` crate; the TrueType `glyf` subsetter here keeps
+//! sparse glyph ids (so Identity-H CIDs stay valid without a
+//! CIDToGIDMap stream), while `fontisan`'s CFF subsetter compacts them
+//! and callers map text through the subset's cmap.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use fontisan::convert::SourceType;
+use fontisan::sfnt::{
+    detect_format, face_count, Font as SfntFont, Format as SfntFormat, LoadingMode,
+    Options as SfntOptions,
+};
+use fontisan::subset as fontisan_subset;
 use md5::{Digest, Md5};
 
 use crate::error::{Error, Result};
@@ -55,7 +65,16 @@ struct VerticalMetrics {
     origins: BTreeMap<u16, i16>,
 }
 
-/// A TrueType (sfnt with a `glyf` table) font parsed for embedding.
+/// How the glyph outlines of a parsed sfnt font are represented.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FontOutline {
+    /// TrueType outlines (`glyf` / `loca` tables).
+    TrueType,
+    /// CFF outlines (`CFF ` table in an OpenType `OTTO` wrapper).
+    Cff,
+}
+
+/// A TrueType or OpenType (sfnt) font parsed for embedding.
 #[derive(Debug, Clone)]
 pub struct TrueTypeFont {
     data: Vec<u8>,
@@ -70,83 +89,167 @@ pub struct TrueTypeFont {
     cmap: BTreeMap<u32, u16>,
     postscript_name: Option<String>,
     vertical: Option<VerticalMetrics>,
+    outline: FontOutline,
 }
 
 impl TrueTypeFont {
-    /// Parse the sfnt directory and the tables the embedder reads
-    /// (`head`, `hhea`, `maxp`, `hmtx`, `loca`, `glyf`, `cmap`, `name`,
-    /// and `vmtx`/`VORG` when present).
+    /// Parse an sfnt font (TrueType or OpenType) and the tables the
+    /// embedder reads (`head`, `hhea`, `maxp`, `hmtx`, `loca`, `glyf`,
+    /// `CFF `, `cmap`, `name`, and `vmtx`/`VORG` when present).
+    ///
+    /// Font metadata, cmap and table directory come from the `fontisan`
+    /// crate. For a TrueType collection (`ttcf`) use
+    /// [`TrueTypeFont::parse_face`] to select a face or
+    /// [`TrueTypeFont::parse_collection`] for every face.
     pub fn parse(data: &[u8]) -> Result<Self> {
-        if data.len() < 12 {
-            return Err(font_error("not an sfnt font: too short"));
+        match detect_format(data) {
+            Some(SfntFormat::Ttf) | Some(SfntFormat::Otf) => Self::parse_loaded(data),
+            Some(SfntFormat::Ttc) | Some(SfntFormat::Otc) => Err(font_error(
+                "font collections (ttcf): use TrueTypeFont::parse_face(data, index) \
+                 or TrueTypeFont::parse_collection(data) to select a face",
+            )),
+            _ => Err(font_error("not a TrueType or OpenType (sfnt) font")),
         }
-        match &data[0..4] {
-            b"OTTO" => {
-                return Err(font_error(
-                    "CFF-flavoured OpenType fonts are not supported yet",
-                ))
+    }
+
+    /// Parse face `index` of a font file: a face of a TrueType collection
+    /// (`ttcf`), or the single face of a plain sfnt font when `index` is
+    /// 0. Collection faces are extracted as standalone sfnt fonts with
+    /// `fontisan`.
+    pub fn parse_face(data: &[u8], index: usize) -> Result<Self> {
+        let format = detect_format(data);
+        match format {
+            Some(SfntFormat::Ttc) | Some(SfntFormat::Otc) => {
+                let source = if matches!(format, Some(SfntFormat::Otc)) {
+                    SourceType::Otc
+                } else {
+                    SourceType::Ttc
+                };
+                let extracted =
+                    fontisan::convert::extract(data, index, source).map_err(|error| {
+                        font_error(format!("cannot select font face {index}: {error}"))
+                    })?;
+                Self::parse(&extracted.data)
             }
-            b"ttcf" => return Err(font_error("font collections (ttcf) are not supported")),
-            b"\x00\x01\x00\x00" | b"true" => {}
-            _ => return Err(font_error("not a TrueType (sfnt) font")),
-        }
-        let num_tables = be_u16(data, 4).ok_or_else(|| font_error("bad sfnt header"))? as usize;
-        let mut tables = BTreeMap::new();
-        for index in 0..num_tables {
-            let record = 12 + index * 16;
-            let tag: [u8; 4] = data
-                .get(record..record + 4)
-                .and_then(|bytes| bytes.try_into().ok())
-                .ok_or_else(|| font_error("truncated table directory"))?;
-            let offset =
-                be_u32(data, record + 8).ok_or_else(|| font_error("truncated directory"))? as usize;
-            let length = be_u32(data, record + 12)
-                .ok_or_else(|| font_error("truncated directory"))?
-                as usize;
-            if offset
-                .checked_add(length)
-                .is_none_or(|end| end > data.len())
-            {
-                return Err(font_error("table extends past the end of the font"));
+            Some(SfntFormat::Ttf) | Some(SfntFormat::Otf) => {
+                if index == 0 {
+                    Self::parse(data)
+                } else {
+                    Err(font_error(format!(
+                        "font face index {index} is out of range: the font is not a collection"
+                    )))
+                }
             }
-            tables.insert(tag, (offset, length));
+            _ => Err(font_error("not a TrueType or OpenType (sfnt) font")),
         }
-        let head = table(data, &tables, b"head")?;
-        let units_per_em = be_u16(head, 18).ok_or_else(|| font_error("bad head table"))?;
-        let index_to_loc_format = be_i16(head, 50).ok_or_else(|| font_error("bad head table"))?;
-        let bbox = [
-            be_i16(head, 36).ok_or_else(|| font_error("bad head table"))?,
-            be_i16(head, 38).ok_or_else(|| font_error("bad head table"))?,
-            be_i16(head, 40).ok_or_else(|| font_error("bad head table"))?,
-            be_i16(head, 42).ok_or_else(|| font_error("bad head table"))?,
-        ];
-        let hhea = table(data, &tables, b"hhea")?;
-        let ascent = be_i16(hhea, 4).ok_or_else(|| font_error("bad hhea table"))?;
-        let descent = be_i16(hhea, 6).ok_or_else(|| font_error("bad hhea table"))?;
-        let num_h_metrics = be_u16(hhea, 34).ok_or_else(|| font_error("bad hhea table"))?;
-        let maxp = table(data, &tables, b"maxp")?;
-        let num_glyphs = be_u16(maxp, 4).ok_or_else(|| font_error("bad maxp table"))?;
-        let cmap = parse_cmap(table(data, &tables, b"cmap").ok());
-        let postscript_name = parse_postscript_name(table(data, &tables, b"name").ok());
+    }
+
+    /// Parse every face of a TrueType collection (`ttcf`); a plain sfnt
+    /// font yields its single face.
+    pub fn parse_collection(data: &[u8]) -> Result<Vec<Self>> {
+        match detect_format(data) {
+            Some(SfntFormat::Ttc) | Some(SfntFormat::Otc) => {
+                let count =
+                    face_count(data).ok_or_else(|| font_error("not a font collection (ttcf)"))?;
+                (0..count)
+                    .map(|index| Self::parse_face(data, index))
+                    .collect()
+            }
+            _ => Ok(vec![Self::parse(data)?]),
+        }
+    }
+
+    fn parse_loaded(data: &[u8]) -> Result<Self> {
+        let font = SfntFont::load(
+            data,
+            0,
+            SfntOptions {
+                mode: LoadingMode::Full,
+                lazy: false,
+            },
+        )
+        .map_err(|error| font_error(format!("cannot parse the sfnt font: {error}")))?;
+        let outline = if font.has_table("CFF ") {
+            FontOutline::Cff
+        } else if font.has_table("CFF2") {
+            return Err(font_error(
+                "CFF2-flavoured OpenType fonts are not supported yet",
+            ));
+        } else if font.has_table("glyf") {
+            FontOutline::TrueType
+        } else {
+            return Err(font_error(
+                "the sfnt font has neither a glyf nor a CFF table",
+            ));
+        };
+        let head = font
+            .head()
+            .map_err(|error| font_error(format!("bad head table: {error}")))?
+            .ok_or_else(|| font_error("missing head table"))?;
+        let hhea = font
+            .hhea()
+            .map_err(|error| font_error(format!("bad hhea table: {error}")))?
+            .ok_or_else(|| font_error("missing hhea table"))?;
+        let maxp = font
+            .maxp()
+            .map_err(|error| font_error(format!("bad maxp table: {error}")))?
+            .ok_or_else(|| font_error("missing maxp table"))?;
+        let cmap: BTreeMap<u32, u16> = match font
+            .cmap()
+            .map_err(|error| font_error(format!("bad cmap table: {error}")))?
+        {
+            Some(cmap) => cmap
+                .mappings()
+                .into_iter()
+                .filter_map(|(codepoint, gid)| {
+                    u16::try_from(gid)
+                        .ok()
+                        .filter(|gid| *gid != 0)
+                        .map(|gid| (codepoint, gid))
+                })
+                .collect(),
+            None => BTreeMap::new(),
+        };
+        let postscript_name = font
+            .name()
+            .ok()
+            .flatten()
+            .and_then(|name| name.english_name(6));
+        let tables: BTreeMap<[u8; 4], (usize, usize)> = font
+            .entries()
+            .iter()
+            .map(|entry| (entry.tag, (entry.offset as usize, entry.length as usize)))
+            .collect();
         let vertical = parse_vertical(data, &tables);
         Ok(Self {
             data: data.to_vec(),
             tables,
-            units_per_em: if units_per_em == 0 {
+            units_per_em: if head.units_per_em == 0 {
                 1000
             } else {
-                units_per_em
+                head.units_per_em
             },
-            num_glyphs,
-            index_to_loc_format,
-            num_h_metrics: num_h_metrics.max(1),
-            ascent,
-            descent,
-            bbox,
+            num_glyphs: maxp.num_glyphs,
+            index_to_loc_format: head.index_to_loc_format,
+            num_h_metrics: hhea.number_of_h_metrics.max(1),
+            ascent: hhea.ascent,
+            descent: hhea.descent,
+            bbox: [head.x_min, head.y_min, head.x_max, head.y_max],
             cmap,
             postscript_name,
             vertical,
+            outline,
         })
+    }
+
+    /// How the glyph outlines are represented (`glyf` or `CFF `).
+    pub fn outline(&self) -> FontOutline {
+        self.outline
+    }
+
+    /// Whether the font's glyph outlines are CFF (OpenType `OTTO`).
+    pub fn is_cff(&self) -> bool {
+        self.outline == FontOutline::Cff
     }
 
     pub fn units_per_em(&self) -> u16 {
@@ -261,13 +364,78 @@ impl TrueTypeFont {
         components
     }
 
-    /// A subset font keeping only `gids` (plus `.notdef` and composite
-    /// components): the `glyf` and `loca` tables hold the kept glyphs at
-    /// their original glyph ids (unused glyph ids are empty), so
-    /// Identity-H CIDs stay valid. Returns the sfnt bytes.
+    /// A subset font keeping only `gids` (plus `.notdef` and, for TrueType
+    /// outlines, composite components). For TrueType outlines the glyph
+    /// numbering is preserved (unused glyphs are emptied), so Identity-H
+    /// CIDs stay valid. For CFF-flavoured OpenType fonts the
+    /// `fontisan` crate subsets and compacts the glyphs (see
+    /// `fontisan::subset::subset`), so callers re-read the subset's cmap.
+    /// Returns the sfnt bytes.
     pub fn subset(&self, gids: &BTreeSet<u16>) -> Result<Vec<u8>> {
         let mut used: BTreeSet<u16> = BTreeSet::new();
         used.insert(0);
+        if self.outline == FontOutline::Cff {
+            // The `fontisan` CFF subsetter compacts the glyph ids (and
+            // rebuilds the CFF/CharStrings via its Type 2 interpreter);
+            // callers map characters through the subset's cmap.
+            let mut glyph_ids: Vec<u32> = gids
+                .iter()
+                .copied()
+                .filter(|gid| *gid < self.num_glyphs)
+                .map(u32::from)
+                .collect();
+            glyph_ids.push(0);
+            glyph_ids.sort_unstable();
+            glyph_ids.dedup();
+            let sfnt = SfntFont::load(
+                &self.data,
+                0,
+                SfntOptions {
+                    mode: LoadingMode::Full,
+                    lazy: false,
+                },
+            )
+            .map_err(|error| font_error(format!("cannot reload the sfnt font: {error}")))?;
+            // A CID-keyed CFF keeps its Private DICTs per FD in the
+            // FDArray; the fontisan CFF subsetter reads only the Top DICT
+            // Private DICT and would emit blank glyphs for it. Refuse
+            // clearly rather than corrupt the embedded font.
+            let missing_private = sfnt
+                .outlines()
+                .ok()
+                .flatten()
+                .and_then(|outlines| outlines.cff)
+                .is_some_and(|state| state.private.is_none());
+            if missing_private {
+                return Err(font_error(
+                    "CFF fonts without a Top DICT Private DICT (CID-keyed CFF) \
+                     are not supported by the fontisan CFF subsetter",
+                ));
+            }
+            // fontisan's CFF subsetter takes glyph names from the post table
+            // and moves glyph 0 (`.notdef`) to the end when the font has no
+            // glyph names (a post 3.0 table). Give it a temporary format-2
+            // post table naming glyph 0 `.notdef` in that case.
+            let has_notdef_name = sfnt
+                .post()
+                .ok()
+                .flatten()
+                .map(|post| {
+                    post.glyph_names()
+                        .first()
+                        .is_some_and(|name| name == ".notdef")
+                })
+                .unwrap_or(false);
+            let prepared;
+            let input: &[u8] = if has_notdef_name {
+                &self.data
+            } else {
+                prepared = prepare_subset_post(&sfnt, self.num_glyphs);
+                &prepared
+            };
+            return fontisan_subset::subset(input, &glyph_ids, "web")
+                .map_err(|error| font_error(format!("cannot subset the CFF font: {error}")));
+        }
         let mut queue: Vec<u16> = gids
             .iter()
             .copied()
@@ -321,157 +489,8 @@ impl TrueTypeFont {
         }
         tables.insert(*b"loca", loca_bytes);
         tables.insert(*b"glyf", glyf);
-        Ok(build_sfnt(tables))
+        Ok(build_sfnt([0x00, 0x01, 0x00, 0x00], tables))
     }
-}
-
-fn parse_cmap(cmap: Option<&[u8]>) -> BTreeMap<u32, u16> {
-    let mut map = BTreeMap::new();
-    let Some(cmap) = cmap else {
-        return map;
-    };
-    let Some(num_tables) = be_u16(cmap, 2) else {
-        return map;
-    };
-    let mut best: Option<(u32, usize)> = None;
-    for index in 0..num_tables as usize {
-        let record = 4 + index * 8;
-        let Some(platform) = be_u16(cmap, record) else {
-            break;
-        };
-        let Some(encoding) = be_u16(cmap, record + 2) else {
-            break;
-        };
-        let Some(offset) = be_u32(cmap, record + 4).map(|v| v as usize) else {
-            break;
-        };
-        let Some(format) = be_u16(cmap, offset) else {
-            continue;
-        };
-        let rank = match (platform, encoding, format) {
-            (3, 10, 12) | (0, 4, 12) | (0, 6, 12) => 100,
-            (3, 1, 4) | (0, 3, 4) | (0, 2, 4) | (0, 1, 4) => 50,
-            _ => 0,
-        };
-        if rank > 0 && best.is_none_or(|(best_rank, _)| rank > best_rank) {
-            best = Some((rank, offset));
-        }
-    }
-    let Some((_, offset)) = best else {
-        return map;
-    };
-    let Some(format) = be_u16(cmap, offset) else {
-        return map;
-    };
-    if format == 4 {
-        parse_cmap_format4(cmap, offset, &mut map);
-    } else if format == 12 {
-        parse_cmap_format12(cmap, offset, &mut map);
-    }
-    map
-}
-
-fn parse_cmap_format4(cmap: &[u8], offset: usize, map: &mut BTreeMap<u32, u16>) {
-    let Some(seg_count) = be_u16(cmap, offset + 6).map(|v| (v / 2) as usize) else {
-        return;
-    };
-    let end_codes = offset + 14;
-    let start_codes = end_codes + seg_count * 2 + 2;
-    let id_deltas = start_codes + seg_count * 2;
-    let id_range_offsets = id_deltas + seg_count * 2;
-    for segment in 0..seg_count {
-        let Some(end) = be_u16(cmap, end_codes + segment * 2) else {
-            return;
-        };
-        let Some(start) = be_u16(cmap, start_codes + segment * 2) else {
-            return;
-        };
-        let Some(delta) = be_i16(cmap, id_deltas + segment * 2) else {
-            return;
-        };
-        let Some(range_offset) = be_u16(cmap, id_range_offsets + segment * 2) else {
-            return;
-        };
-        if start > end {
-            continue;
-        }
-        for codepoint in start..=end {
-            if codepoint == 0xFFFF {
-                continue;
-            }
-            let glyph = if range_offset == 0 {
-                codepoint.wrapping_add(delta as u16)
-            } else {
-                let position = id_range_offsets
-                    + segment * 2
-                    + range_offset as usize
-                    + 2 * (codepoint - start) as usize;
-                match be_u16(cmap, position) {
-                    Some(0) | None => 0,
-                    Some(value) => value.wrapping_add(delta as u16),
-                }
-            };
-            if glyph != 0 {
-                map.insert(u32::from(codepoint), glyph);
-            }
-        }
-    }
-}
-
-fn parse_cmap_format12(cmap: &[u8], offset: usize, map: &mut BTreeMap<u32, u16>) {
-    let Some(groups) = be_u32(cmap, offset + 12) else {
-        return;
-    };
-    for group in 0..groups as usize {
-        let record = offset + 16 + group * 12;
-        let (Some(start), Some(end), Some(glyph)) = (
-            be_u32(cmap, record),
-            be_u32(cmap, record + 4),
-            be_u32(cmap, record + 8),
-        ) else {
-            return;
-        };
-        for codepoint in start..=end.min(0x10FFFF) {
-            let gid = glyph.wrapping_add(codepoint - start) as u16;
-            if gid != 0 {
-                map.insert(codepoint, gid);
-            }
-        }
-    }
-}
-
-fn parse_postscript_name(name: Option<&[u8]>) -> Option<String> {
-    let name = name?;
-    let count = be_u16(name, 2)? as usize;
-    let strings = be_u16(name, 4)? as usize;
-    let mut best: Option<String> = None;
-    for index in 0..count {
-        let record = 6 + index * 12;
-        let platform = be_u16(name, record)?;
-        let name_id = be_u16(name, record + 6)?;
-        if name_id != 6 {
-            continue;
-        }
-        let length = be_u16(name, record + 8)? as usize;
-        let offset = be_u16(name, record + 10)? as usize;
-        let bytes = name.get(strings + offset..strings + offset + length)?;
-        let text = if platform == 3 || platform == 0 {
-            let units: Vec<u16> = bytes
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|pair| u16::from_be_bytes(*pair))
-                .collect();
-            String::from_utf16_lossy(&units)
-        } else {
-            bytes.iter().map(|byte| char::from(*byte)).collect()
-        };
-        best = Some(text);
-        if platform == 3 {
-            break;
-        }
-    }
-    best
 }
 
 fn parse_vertical(
@@ -511,7 +530,7 @@ fn table_checksum(data: &[u8]) -> u32 {
     sum
 }
 
-fn build_sfnt(tables: BTreeMap<[u8; 4], Vec<u8>>) -> Vec<u8> {
+fn build_sfnt(version: [u8; 4], tables: BTreeMap<[u8; 4], Vec<u8>>) -> Vec<u8> {
     let num_tables = tables.len() as u16;
     let entry_selector = if num_tables > 0 {
         15 - num_tables.leading_zeros() as u16
@@ -522,7 +541,7 @@ fn build_sfnt(tables: BTreeMap<[u8; 4], Vec<u8>>) -> Vec<u8> {
     let range_shift = num_tables * 16 - search_range;
     let header_len = 12 + 16 * tables.len();
     let mut out = Vec::new();
-    out.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+    out.extend_from_slice(&version);
     out.extend_from_slice(&num_tables.to_be_bytes());
     out.extend_from_slice(&search_range.to_be_bytes());
     out.extend_from_slice(&entry_selector.to_be_bytes());
@@ -556,18 +575,19 @@ fn build_sfnt(tables: BTreeMap<[u8; 4], Vec<u8>>) -> Vec<u8> {
     out
 }
 
-/// A font embedded as a Type0 / CIDFontType2 (Identity-H) font: the
-/// CID of a glyph is its glyph id.
+/// A font embedded as a Type0 font with an Identity-H encoding: the
+/// character code of a glyph is its glyph id (TrueType outlines and
+/// name-keyed CFF) or its charset CID (CID-keyed CFF).
 #[derive(Debug, Clone, PartialEq)]
 pub struct EmbeddedFont {
     /// The Type0 font object number.
     pub font_oid: i64,
-    /// The 2-byte big-endian glyph ids for the text passed to
+    /// The 2-byte big-endian character codes for the text passed to
     /// [`Document::embed_true_type_font`].
     pub encoded: Vec<u8>,
     /// The six-letter subset tag.
     pub tag: String,
-    /// The `(character, glyph id)` pairs the font covers.
+    /// The `(character, character code)` pairs the font covers.
     pub glyphs: Vec<(char, u16)>,
 }
 
@@ -631,19 +651,67 @@ fn subset_tag(data: &[u8]) -> String {
         .collect()
 }
 
-fn widths_array(font: &TrueTypeFont, gids: &[u16]) -> Value {
+/// A post format 2 table naming glyph 0 `.notdef` (and every other glyph a
+/// distinct standard/custom name), for the fontisan CFF subsetter.
+fn subset_post_table(num_glyphs: u16) -> Vec<u8> {
+    let mut post = vec![0u8; 32];
+    post[0..4].copy_from_slice(&0x0002_0000u32.to_be_bytes());
+    post[8..10].copy_from_slice(&(-100i16).to_be_bytes());
+    post[10..12].copy_from_slice(&50i16.to_be_bytes());
+    post.extend_from_slice(&num_glyphs.to_be_bytes());
+    let glyphs = usize::from(num_glyphs);
+    for gid in 0..glyphs {
+        // 0..258 are the standard Macintosh names (0 is `.notdef`); 258..
+        // index the custom names below in order.
+        post.extend_from_slice(&(gid as u16).to_be_bytes());
+    }
+    for gid in 258..glyphs {
+        let name = format!("g{gid}");
+        post.push(name.len() as u8);
+        post.extend_from_slice(name.as_bytes());
+    }
+    post
+}
+
+/// Rebuild the sfnt with a synthesized `post` table for the fontisan CFF
+/// subsetter, which needs a `.notdef` glyph name to keep glyph 0 first.
+fn prepare_subset_post(font: &SfntFont<'_>, num_glyphs: u16) -> Vec<u8> {
+    let post_table = subset_post_table(num_glyphs);
+    let mut tables: Vec<([u8; 4], Vec<u8>)> = Vec::new();
+    let mut replaced = false;
+    for entry in font.entries() {
+        let tag = entry.tag;
+        let bytes = if tag == *b"post" {
+            replaced = true;
+            post_table.clone()
+        } else {
+            font.table_data(&entry.tag_str()).unwrap_or(&[]).to_vec()
+        };
+        tables.push((tag, bytes));
+    }
+    if !replaced {
+        tables.push((*b"post", post_table));
+    }
+    fontisan::convert::write_font(&tables, font.sfnt_version)
+}
+
+/// Build the `/W` array from `(character code, glyph id)` pairs sorted by
+/// code. Consecutive codes share one sub-array of widths.
+fn widths_array(font: &TrueTypeFont, codes: &[(u16, u16)]) -> Value {
     let mut items: Vec<Value> = Vec::new();
     let mut index = 0usize;
-    while index < gids.len() {
-        let start = gids[index];
+    while index < codes.len() {
+        let start = codes[index].0;
         let mut widths = vec![Value::Integer(scaled(
-            font.advance_width(start) as i64,
+            font.advance_width(codes[index].1) as i64,
             font.units_per_em(),
         ))];
         let mut next = index + 1;
-        while next < gids.len() && gids[next] == start + (next - index) as u16 {
+        while next < codes.len()
+            && u32::from(codes[next].0) == u32::from(start) + (next - index) as u32
+        {
             widths.push(Value::Integer(scaled(
-                font.advance_width(gids[next]) as i64,
+                font.advance_width(codes[next].1) as i64,
                 font.units_per_em(),
             )));
             next += 1;
@@ -655,15 +723,15 @@ fn widths_array(font: &TrueTypeFont, gids: &[u16]) -> Value {
     Value::Array(items)
 }
 
-fn vertical_arrays(font: &TrueTypeFont, gids: &[u16]) -> Option<Vec<(Value, Value)>> {
+fn vertical_arrays(font: &TrueTypeFont, codes: &[(u16, u16)]) -> Option<Vec<(Value, Value)>> {
     font.vertical.as_ref()?;
     let mut items: Vec<Value> = Vec::new();
-    for gid in gids {
+    for (code, gid) in codes {
         let advance = font.advance_height(*gid)? as i64;
         let origin = font.vertical_origin(*gid)? as i64;
         let w1y = -scaled(advance, font.units_per_em());
         let vy = scaled(origin, font.units_per_em());
-        items.push(Value::Integer(*gid as i64));
+        items.push(Value::Integer(*code as i64));
         items.push(Value::Array(vec![
             Value::Integer(w1y),
             Value::Integer(0),
@@ -776,12 +844,18 @@ fn add_category_entry(document: &mut Document, resources_oid: i64, category: &[u
 }
 
 impl Document {
-    /// Embed the TrueType `font_data` on the page at `page` as the
-    /// resource `resource_name` (in `/Resources /Font`) and encode `text`
-    /// to glyph ids: a Type0 font with a CIDFontType2 descendant,
-    /// Identity-H encoding, `/W` widths from `hmtx` (and `W2` from
-    /// `vmtx`/`VORG` when present), the FontFile2 subset (six-letter
-    /// tag), a font descriptor and a ToUnicode CMap.
+    /// Embed the TrueType (`glyf`) or CFF-flavoured OpenType (`OTTO`)
+    /// `font_data` on the page at `page` as the resource `resource_name`
+    /// (in `/Resources /Font`) and encode `text` for it: a Type0 font
+    /// with Identity-H encoding, `/W` widths from `hmtx` (and `W2` from
+    /// `vmtx`/`VORG` when present), a subset stream tagged with the
+    /// six-letter subset tag, a font descriptor and a ToUnicode CMap.
+    ///
+    /// A TrueType-outlined font becomes a CIDFontType2 descendant with a
+    /// `FontFile2` stream (the `glyf` subset) and
+    /// `/CIDToGIDMap /Identity`; a CFF-flavoured OpenType font becomes a
+    /// CIDFontType0 descendant with a `FontFile3` stream
+    /// (`/Subtype /OpenType`, the subset `OTTO`).
     pub fn embed_true_type_font(
         &mut self,
         page: usize,
@@ -790,31 +864,100 @@ impl Document {
         text: &str,
     ) -> Result<EmbeddedFont> {
         let font = TrueTypeFont::parse(font_data)?;
-        let mut glyphs: Vec<(char, u16)> = Vec::new();
-        let mut seen: BTreeMap<char, u16> = BTreeMap::new();
-        let mut encoded = Vec::with_capacity(text.len() * 2);
+        self.embed_parsed_font(page, resource_name, &font, text)
+    }
+
+    /// Embed face `face_index` of `font_data` — a face of a TrueType
+    /// collection (`ttcf`), or a plain sfnt font when `face_index` is 0 —
+    /// on the page at `page`. The embedding pipeline is the one of
+    /// [`Document::embed_true_type_font`].
+    pub fn embed_font_face(
+        &mut self,
+        page: usize,
+        resource_name: &str,
+        font_data: &[u8],
+        face_index: usize,
+        text: &str,
+    ) -> Result<EmbeddedFont> {
+        let font = TrueTypeFont::parse_face(font_data, face_index)?;
+        self.embed_parsed_font(page, resource_name, &font, text)
+    }
+
+    fn embed_parsed_font(
+        &mut self,
+        page: usize,
+        resource_name: &str,
+        font: &TrueTypeFont,
+        text: &str,
+    ) -> Result<EmbeddedFont> {
+        // Map each distinct character to its glyph id in the source font.
+        let mut old_gids: BTreeMap<char, u16> = BTreeMap::new();
         for character in text.chars() {
-            let gid = seen.get(&character).copied().or_else(|| {
-                let gid = font.glyph_id(character)?;
-                seen.insert(character, gid);
-                Some(gid)
-            });
-            let gid = gid.ok_or_else(|| {
-                font_error(format!(
-                    "the font has no glyph for {character:?} (U+{:04X})",
-                    character as u32
-                ))
-            })?;
-            encoded.extend_from_slice(&gid.to_be_bytes());
+            if let std::collections::btree_map::Entry::Vacant(entry) = old_gids.entry(character) {
+                let gid = font.glyph_id(character).ok_or_else(|| {
+                    font_error(format!(
+                        "the font has no glyph for {character:?} (U+{:04X})",
+                        character as u32
+                    ))
+                })?;
+                entry.insert(gid);
+            }
         }
-        for (character, gid) in &seen {
-            glyphs.push((*character, *gid));
-        }
-        let gid_set: BTreeSet<u16> = seen.values().copied().collect();
-        let subset = font.subset(&gid_set)?;
+        let old_gid_set: BTreeSet<u16> = old_gids.values().copied().collect();
+        let subset = font.subset(&old_gid_set)?;
         let tag = subset_tag(&subset);
         let name = sanitized_name(font.postscript_name().unwrap_or("EmbeddedFont"));
         let base_font = format!("{tag}+{name}");
+        let is_cff = font.is_cff();
+        // The fontisan CFF subsetter compacts the glyph ids, so re-read the
+        // subset's cmap and hmtx: text is encoded with the subset's glyph
+        // ids (which are the CIDFontType0 CIDs, CID == GID for this CFF).
+        let cff_subset = if is_cff {
+            Some(TrueTypeFont::parse(&subset)?)
+        } else {
+            None
+        };
+        let metrics: &TrueTypeFont = cff_subset.as_ref().unwrap_or(font);
+        let mut codes: BTreeMap<char, (u16, u16, u16)> = BTreeMap::new();
+        for (character, old_gid) in &old_gids {
+            let new_gid = match &cff_subset {
+                Some(subset_font) => subset_font.glyph_id(*character).ok_or_else(|| {
+                    font_error(format!(
+                        "the CFF subset lost the glyph for {character:?} (U+{:04X})",
+                        *character as u32
+                    ))
+                })?,
+                None => *old_gid,
+            };
+            codes.insert(*character, (new_gid, *old_gid, new_gid));
+        }
+        let mut encoded = Vec::with_capacity(text.len() * 2);
+        for character in text.chars() {
+            let (code, _, _) = codes[&character];
+            encoded.extend_from_slice(&code.to_be_bytes());
+        }
+        let glyphs: Vec<(char, u16)> = codes
+            .iter()
+            .map(|(character, (code, _, _))| (*character, *code))
+            .collect();
+        let mut sorted_codes: BTreeMap<u16, (u16, u16)> = BTreeMap::new();
+        for (code, old_gid, metrics_gid) in codes.values() {
+            sorted_codes
+                .entry(*code)
+                .or_insert((*old_gid, *metrics_gid));
+        }
+        let sorted_codes: Vec<(u16, u16, u16)> = sorted_codes
+            .into_iter()
+            .map(|(code, (old_gid, metrics_gid))| (code, old_gid, metrics_gid))
+            .collect();
+        let width_codes: Vec<(u16, u16)> = sorted_codes
+            .iter()
+            .map(|(code, _, metrics_gid)| (*code, *metrics_gid))
+            .collect();
+        let vertical_codes: Vec<(u16, u16)> = sorted_codes
+            .iter()
+            .map(|(code, old_gid, _)| (*code, *old_gid))
+            .collect();
 
         let base_oid = self.objects.keys().copied().max().unwrap_or(0) + 1;
         let font_file_oid = base_oid;
@@ -824,62 +967,71 @@ impl Document {
         let type0_oid = base_oid + 4;
 
         let reference = |oid: i64| Value::Reference { oid, gen: 0 };
-        let sorted_gids: Vec<u16> = seen
-            .values()
-            .copied()
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
 
-        self.insert(Object::indirect(
+        let subset_len = subset.len() as i64;
+        let font_file = if is_cff {
             Value::Stream {
-                dict: vec![(Value::name(b"Length1"), Value::Integer(subset.len() as i64))],
+                dict: vec![(Value::name(b"Subtype"), Value::name(b"OpenType"))],
                 bytes: subset,
-            },
-            font_file_oid,
-            0,
-        ));
+            }
+        } else {
+            Value::Stream {
+                dict: vec![(Value::name(b"Length1"), Value::Integer(subset_len))],
+                bytes: subset,
+            }
+        };
+        self.insert(Object::indirect(font_file, font_file_oid, 0));
+        let mut descriptor_entries = vec![
+            (Value::name(b"Type"), Value::name(b"FontDescriptor")),
+            (
+                Value::name(b"FontName"),
+                Value::name(base_font.as_bytes().to_vec()),
+            ),
+            (Value::name(b"Flags"), Value::Integer(4)),
+            (
+                Value::name(b"FontBBox"),
+                Value::Array(
+                    font.bbox
+                        .iter()
+                        .map(|value| Value::Integer(scaled(i64::from(*value), font.units_per_em())))
+                        .collect(),
+                ),
+            ),
+            (Value::name(b"ItalicAngle"), Value::Integer(0)),
+            (
+                Value::name(b"Ascent"),
+                Value::Integer(scaled(i64::from(font.ascent), font.units_per_em())),
+            ),
+            (
+                Value::name(b"Descent"),
+                Value::Integer(scaled(i64::from(font.descent), font.units_per_em())),
+            ),
+            (
+                Value::name(b"CapHeight"),
+                Value::Integer(scaled(i64::from(font.ascent), font.units_per_em())),
+            ),
+            (Value::name(b"StemV"), Value::Integer(80)),
+        ];
+        descriptor_entries.push(if is_cff {
+            (Value::name(b"FontFile3"), reference(font_file_oid))
+        } else {
+            (Value::name(b"FontFile2"), reference(font_file_oid))
+        });
         self.insert(Object::indirect(
-            Value::Dictionary(vec![
-                (Value::name(b"Type"), Value::name(b"FontDescriptor")),
-                (
-                    Value::name(b"FontName"),
-                    Value::name(base_font.as_bytes().to_vec()),
-                ),
-                (Value::name(b"Flags"), Value::Integer(4)),
-                (
-                    Value::name(b"FontBBox"),
-                    Value::Array(
-                        font.bbox
-                            .iter()
-                            .map(|value| {
-                                Value::Integer(scaled(i64::from(*value), font.units_per_em()))
-                            })
-                            .collect(),
-                    ),
-                ),
-                (Value::name(b"ItalicAngle"), Value::Integer(0)),
-                (
-                    Value::name(b"Ascent"),
-                    Value::Integer(scaled(i64::from(font.ascent), font.units_per_em())),
-                ),
-                (
-                    Value::name(b"Descent"),
-                    Value::Integer(scaled(i64::from(font.descent), font.units_per_em())),
-                ),
-                (
-                    Value::name(b"CapHeight"),
-                    Value::Integer(scaled(i64::from(font.ascent), font.units_per_em())),
-                ),
-                (Value::name(b"StemV"), Value::Integer(80)),
-                (Value::name(b"FontFile2"), reference(font_file_oid)),
-            ]),
+            Value::Dictionary(descriptor_entries),
             descriptor_oid,
             0,
         ));
         let mut descendant_entries = vec![
             (Value::name(b"Type"), Value::name(b"Font")),
-            (Value::name(b"Subtype"), Value::name(b"CIDFontType2")),
+            (
+                Value::name(b"Subtype"),
+                Value::name(if is_cff {
+                    b"CIDFontType0".as_slice()
+                } else {
+                    b"CIDFontType2".as_slice()
+                }),
+            ),
             (
                 Value::name(b"BaseFont"),
                 Value::name(base_font.as_bytes().to_vec()),
@@ -894,10 +1046,12 @@ impl Document {
             ),
             (Value::name(b"FontDescriptor"), reference(descriptor_oid)),
             (Value::name(b"DW"), Value::Integer(1000)),
-            (Value::name(b"W"), widths_array(&font, &sorted_gids)),
-            (Value::name(b"CIDToGIDMap"), Value::name(b"Identity")),
+            (Value::name(b"W"), widths_array(metrics, &width_codes)),
         ];
-        if let Some(vertical) = vertical_arrays(&font, &sorted_gids) {
+        if !is_cff {
+            descendant_entries.push((Value::name(b"CIDToGIDMap"), Value::name(b"Identity")));
+        }
+        if let Some(vertical) = vertical_arrays(font, &vertical_codes) {
             descendant_entries.extend(vertical);
         }
         self.insert(Object::indirect(

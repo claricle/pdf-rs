@@ -53,6 +53,12 @@ mirrors `Pdfrb::Error` and its subclasses.
   into a one-page PDF (`eikogram::ToDrawing` / `eikogram::FromDrawing`, the
   `claricle-pdf::eikogram` module), with every unrepresentable fact listed
   in the `LossReport`.
+- Embeds fonts in written PDFs: TrueType (`glyf`) and CFF-flavoured
+  OpenType (`OTTO`) fonts as Type0 with a CIDFontType2 or CIDFontType0
+  descendant (Identity-H, `/W`, `/W2`, ToUnicode CMap, a six-letter-tagged
+  `FontFile2` or `FontFile3` `/Subtype /OpenType` subset), and selects
+  faces from TrueType collections (`ttcf`). sfnt metadata, collection face
+  extraction and CFF subsetting come from the `fontisan` crate.
 - Rejects malformed structure with typed errors that name the cause and
   the byte position; no input causes a panic.
 
