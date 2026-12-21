@@ -7,9 +7,9 @@
 
 use std::process::Command;
 
-use claricle_pdf::structure::{artifact, marked_content, StructureElement};
-use claricle_pdf::writer::write;
-use claricle_pdf::{Document, Object, Value};
+use eikogram_pdf::structure::{artifact, marked_content, StructureElement};
+use eikogram_pdf::writer::write;
+use eikogram_pdf::{Document, Object, Value};
 
 fn tagged_document() -> Document {
     let mut document = Document::default();
@@ -117,7 +117,7 @@ fn pdfjs_walks_the_structure_tree_back() {
         .join("scripts")
         .join("pdfjs_structure.mjs");
     let path =
-        std::env::temp_dir().join(format!("claricle-pdf-structure-{}.pdf", std::process::id()));
+        std::env::temp_dir().join(format!("eikogram-pdf-structure-{}.pdf", std::process::id()));
     std::fs::write(&path, write(&tagged_document()).unwrap()).unwrap();
     let output = Command::new("node")
         .arg(&script)

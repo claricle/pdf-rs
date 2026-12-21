@@ -1,14 +1,14 @@
 //! Typed model parity against pdfrb over the 56 fixtures: pdfrb's typed
 //! classes (arlington name per object oid) and typed page values
 //! (MediaBox / CropBox rectangles, Rotate integer) match the Arlington
-//! typed view of `claricle_pdf::arlington::typed`.
+//! typed view of `eikogram_pdf::arlington::typed`.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use claricle_pdf::arlington::typed::{classify, typed, TypedValue};
-use claricle_pdf::parse;
+use eikogram_pdf::arlington::typed::{classify, typed, TypedValue};
+use eikogram_pdf::parse;
 
 fn pdfrb_dir() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("PDFRB_FIXTURES") {

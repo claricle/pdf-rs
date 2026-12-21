@@ -13,13 +13,13 @@
 #                                                   pdf-testsuite corpus
 #
 # Usage:
-#   ruby -I <pdfrb>/lib scripts/pdfrb_oracle.rb <pdfrb> <pdf-rs> [<pdf-testsuite>]
+#   ruby -I <pdfrb>/lib scripts/pdfrb_oracle.rb <pdfrb> <eikogram-pdf-rs> [<pdf-testsuite>]
 
 require "json"
 require "pdfrb"
 
-pdfrb = ARGV[0] or abort("usage: pdfrb_oracle.rb <pdfrb> <pdf-rs> [<pdf-testsuite>]")
-repo = ARGV[1] or abort("usage: pdfrb_oracle.rb <pdfrb> <pdf-rs> [<pdf-testsuite>]")
+pdfrb = ARGV[0] or abort("usage: pdfrb_oracle.rb <pdfrb> <eikogram-pdf-rs> [<pdf-testsuite>]")
+repo = ARGV[1] or abort("usage: pdfrb_oracle.rb <pdfrb> <eikogram-pdf-rs> [<pdf-testsuite>]")
 suite = ARGV[2]
 
 fixtures = File.join(pdfrb, "spec", "fixtures", "pdfs")

@@ -426,7 +426,7 @@ mod tests {
             .set_info(&DocumentInfo {
                 title: Some("Grüße".into()),
                 author: Some("Ada Lovelace".into()),
-                creator: Some("claricle-pdf".into()),
+                creator: Some("eikogram-pdf".into()),
                 creation_date: Some("D:20261219000000Z".into()),
                 trapped: Some(Trapped::False),
                 ..DocumentInfo::default()

@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use claricle_pdf::writer::write;
-use claricle_pdf::{parse, Document};
+use eikogram_pdf::writer::write;
+use eikogram_pdf::{parse, Document};
 
 fn suite_dir() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("PDF_TESTSUITE") {
@@ -64,10 +64,10 @@ fn content_objects(document: &Document) -> usize {
         .values()
         .filter(|object| {
             !matches!(&object.value,
-                claricle_pdf::Value::Stream { dict, .. }
+                eikogram_pdf::Value::Stream { dict, .. }
                 if dict.iter().any(|(key, value)|
-                    matches!(key, claricle_pdf::Value::Name(name) if name == b"Type")
-                    && matches!(value, claricle_pdf::Value::Name(name) if name == b"XRef")))
+                    matches!(key, eikogram_pdf::Value::Name(name) if name == b"Type")
+                    && matches!(value, eikogram_pdf::Value::Name(name) if name == b"XRef")))
         })
         .count()
 }
@@ -110,7 +110,7 @@ fn round_trip(bytes: &[u8], name: &str) -> Document {
             .trailer
             .as_ref()
             .and_then(|trailer| trailer.get(b"Encrypt")),
-        Some(claricle_pdf::Value::Reference { .. })
+        Some(eikogram_pdf::Value::Reference { .. })
     ) as usize;
     assert_eq!(
         content_objects(&reparsed) + dropped_encrypt,

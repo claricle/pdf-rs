@@ -14,7 +14,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use claricle_pdf::parse;
+use eikogram_pdf::parse;
 
 fn suite_dir() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("PDF_TESTSUITE") {

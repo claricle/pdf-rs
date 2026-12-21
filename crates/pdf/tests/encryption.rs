@@ -5,7 +5,7 @@
 
 use std::fs;
 
-use claricle_pdf::{parse, parse_with_password, Error};
+use eikogram_pdf::{parse, parse_with_password, Error};
 
 fn fixture(name: &str) -> Vec<u8> {
     fs::read(format!(

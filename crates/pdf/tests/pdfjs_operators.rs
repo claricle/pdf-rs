@@ -10,7 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use claricle_pdf::{parse, parse_content, ContentItem};
+use eikogram_pdf::{parse, parse_content, ContentItem};
 
 fn suite_dir() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("PDF_TESTSUITE") {
@@ -40,7 +40,7 @@ const PDFJS_SHOW_OPS: [&str; 4] = [
 ];
 
 /// The text-showing operators of a page's content streams (Tj, TJ, ', ").
-fn our_show_text_count(page: &claricle_pdf::Page<'_>) -> usize {
+fn our_show_text_count(page: &eikogram_pdf::Page<'_>) -> usize {
     let Ok(bytes) = page.content_bytes() else {
         return 0;
     };

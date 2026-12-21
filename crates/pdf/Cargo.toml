@@ -1,5 +1,5 @@
 [package]
-name = "claricle-pdf"
+name = "eikogram-pdf"
 description = "PDF document model (COS objects, pages, content streams) and its Eikogram drawing projection"
 version.workspace = true
 edition.workspace = true

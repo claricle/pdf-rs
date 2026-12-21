@@ -1,5 +1,5 @@
 [package]
-name = "claricle-pdf-fuzz"
+name = "eikogram-pdf-fuzz"
 version = "0.0.0"
 publish = false
 edition = "2021"
@@ -10,7 +10,7 @@ cargo-fuzz = true
 [dependencies]
 arbitrary = "1"
 libfuzzer-sys = "0.4"
-claricle-pdf = { path = "../crates/pdf" }
+eikogram-pdf = { path = "../crates/pdf" }
 
 # Its own workspace, so the root workspace never builds the fuzz targets.
 [workspace]

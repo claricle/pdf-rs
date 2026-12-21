@@ -6,7 +6,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use claricle_pdf::{parse, Value};
+use eikogram_pdf::{parse, Value};
 
 fn suite_dir() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("PDF_TESTSUITE") {
@@ -43,7 +43,7 @@ fn corpus_paths(corpus: &Path) -> Vec<PathBuf> {
     paths
 }
 
-fn walk_trailer_pages(document: &claricle_pdf::Document) -> Option<i64> {
+fn walk_trailer_pages(document: &eikogram_pdf::Document) -> Option<i64> {
     let root = document.trailer.as_ref()?.get(b"Root")?;
     let Value::Reference { oid, .. } = root else {
         return None;
@@ -91,10 +91,12 @@ fn the_shared_corpus_matches_the_pdfrb_oracle() {
         match (status, result) {
             ("error", Err(_)) => {}
             ("error", Ok(_)) => {
-                panic!("{relative}: the oracle rejects this input; pdf-rs accepted it")
+                panic!("{relative}: the oracle rejects this input; eikogram-pdf-rs accepted it")
             }
             ("ok", Err(error)) => {
-                panic!("{relative}: the oracle reads this file; pdf-rs failed with {error}")
+                panic!(
+                    "{relative}: the oracle reads this file; eikogram-pdf-rs failed with {error}"
+                )
             }
             ("ok", Ok(document)) => {
                 let expected_version = entry["version"].as_str();
