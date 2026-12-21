@@ -1,5 +1,5 @@
 //! Acceptance for the AES-256 writer (s7.6.4): PDF.js opens a file
-//! written with [`claricle_pdf::writer::write_encrypted`] with the user
+//! written with [`eikogram_pdf::writer::write_encrypted`] with the user
 //! or owner password and rejects a wrong or missing one.
 //!
 //! Needs `node` and a pdfjs-dist checkout — set `PDFJS_MODULE` to its
@@ -7,8 +7,8 @@
 
 use std::process::Command;
 
-use claricle_pdf::writer::write_encrypted;
-use claricle_pdf::{Document, EncryptionOptions, Object, Value};
+use eikogram_pdf::writer::write_encrypted;
+use eikogram_pdf::{Document, EncryptionOptions, Object, Value};
 
 fn document() -> Document {
     let mut document = Document::default();
@@ -89,7 +89,7 @@ fn pdfjs_opens_our_aes256_output_with_the_user_or_owner_password() {
         .join("scripts")
         .join("pdfjs_unlock.mjs");
     let path =
-        std::env::temp_dir().join(format!("claricle-pdf-encrypted-{}.pdf", std::process::id()));
+        std::env::temp_dir().join(format!("eikogram-pdf-encrypted-{}.pdf", std::process::id()));
     let options = EncryptionOptions {
         user_password: b"secret".to_vec(),
         owner_password: b"owner".to_vec(),

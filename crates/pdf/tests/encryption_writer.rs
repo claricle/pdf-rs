@@ -1,10 +1,10 @@
 //! Writer acceptance for #15: a document written with
-//! [`claricle_pdf::writer::write_encrypted`] uses the standard security
+//! [`eikogram_pdf::writer::write_encrypted`] uses the standard security
 //! handler V 5 R 6 (AES-256, s7.6.4) and re-decodes with the user or
 //! owner password.
 
-use claricle_pdf::writer::write_encrypted;
-use claricle_pdf::{parse, parse_with_password, Document, EncryptionOptions, Error, Object, Value};
+use eikogram_pdf::writer::write_encrypted;
+use eikogram_pdf::{parse, parse_with_password, Document, EncryptionOptions, Error, Object, Value};
 
 fn document() -> Document {
     let mut document = Document::default();

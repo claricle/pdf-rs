@@ -17,7 +17,7 @@
 //! rewritten `/Length` and `startxref` values, appended incremental
 //! updates and byte edits.
 //!
-//! The contract: `claricle_pdf::parse` returns `Ok` or a typed `Error`.
+//! The contract: `eikogram_pdf::parse` returns `Ok` or a typed `Error`.
 //! It never panics, never hangs, and never keeps more stream payload
 //! than the file has bytes. Set `PDF_FUZZ_DUMP=<path>` while replaying a
 //! crash to write the built file, then add it as a fixed regression test
@@ -26,7 +26,7 @@
 use std::panic::{self, AssertUnwindSafe};
 
 use arbitrary::Unstructured;
-use claricle_pdf::{Document, Value};
+use eikogram_pdf::{Document, Value};
 use libfuzzer_sys::fuzz_target;
 
 /// Objects written per revision.
@@ -70,7 +70,7 @@ fuzz_target!(|data: &[u8]| {
 });
 
 fn exercise(pdf: &[u8]) {
-    let Ok(document) = claricle_pdf::parse(pdf) else {
+    let Ok(document) = eikogram_pdf::parse(pdf) else {
         return;
     };
     // Each stream payload is cut from its own object's span, and the
@@ -89,8 +89,8 @@ fn exercise(pdf: &[u8]) {
         pdf.len()
     );
     walk(&document);
-    let rebuilt = claricle_pdf::to_bytes(&document);
-    let _ = claricle_pdf::parse(&rebuilt);
+    let rebuilt = eikogram_pdf::to_bytes(&document);
+    let _ = eikogram_pdf::parse(&rebuilt);
 }
 
 /// Follow references from the trailer through the object graph, with a

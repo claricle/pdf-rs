@@ -1,4 +1,4 @@
-use claricle_pdf::{parse, Error, Parser, Tokenizer, Value};
+use eikogram_pdf::{parse, Error, Parser, Tokenizer, Value};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 

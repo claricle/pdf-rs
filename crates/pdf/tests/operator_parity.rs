@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use claricle_pdf::{parse, parse_content, ContentItem};
+use eikogram_pdf::{parse, parse_content, ContentItem};
 
 fn suite_dir() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("PDF_TESTSUITE") {

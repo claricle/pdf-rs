@@ -10,8 +10,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use claricle_pdf::model::{Document, Object, Value};
-use claricle_pdf::writer;
+use eikogram_pdf::model::{Document, Object, Value};
+use eikogram_pdf::writer;
 
 fn minimal_document() -> Document {
     let mut document = Document::default();
@@ -90,7 +90,7 @@ fn verapdf_parses_the_writers_output_and_rejects_a_corrupt_file() {
         eprintln!("skipping: VERAPDF_HOME is not set");
         return;
     };
-    let directory = std::env::temp_dir().join("claricle-pdf-verapdf-parse");
+    let directory = std::env::temp_dir().join("eikogram-pdf-verapdf-parse");
     fs::create_dir_all(&directory).expect("temp directory is writable");
 
     // A conforming PDF/UA-2 file passes.

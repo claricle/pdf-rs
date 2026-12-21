@@ -9,9 +9,9 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::process::Command;
 
-use claricle_pdf::fonts::{FontOutline, TrueTypeFont};
-use claricle_pdf::writer::write;
-use claricle_pdf::{parse, Document, Object, Value};
+use eikogram_pdf::fonts::{FontOutline, TrueTypeFont};
+use eikogram_pdf::writer::write;
+use eikogram_pdf::{parse, Document, Object, Value};
 
 fn u16b(value: u16) -> [u8; 2] {
     value.to_be_bytes()
@@ -562,11 +562,11 @@ fn resolve<'a>(document: &'a Document, value: &'a Value) -> &'a Value {
     }
 }
 
-fn embedded_document() -> (Document, claricle_pdf::fonts::EmbeddedFont) {
+fn embedded_document() -> (Document, eikogram_pdf::fonts::EmbeddedFont) {
     embedded_document_for(&build_test_font(true), "AB")
 }
 
-fn embedded_document_for(font: &[u8], text: &str) -> (Document, claricle_pdf::fonts::EmbeddedFont) {
+fn embedded_document_for(font: &[u8], text: &str) -> (Document, eikogram_pdf::fonts::EmbeddedFont) {
     let mut document = one_page_document();
     let embedded = document.embed_true_type_font(0, "F1", font, text).unwrap();
     finish_with_text(document, &embedded)
@@ -576,7 +576,7 @@ fn embedded_collection_document(
     ttc: &[u8],
     face: usize,
     text: &str,
-) -> (Document, claricle_pdf::fonts::EmbeddedFont) {
+) -> (Document, eikogram_pdf::fonts::EmbeddedFont) {
     let mut document = one_page_document();
     let embedded = document.embed_font_face(0, "F1", ttc, face, text).unwrap();
     finish_with_text(document, &embedded)
@@ -584,8 +584,8 @@ fn embedded_collection_document(
 
 fn finish_with_text(
     mut document: Document,
-    embedded: &claricle_pdf::fonts::EmbeddedFont,
-) -> (Document, claricle_pdf::fonts::EmbeddedFont) {
+    embedded: &eikogram_pdf::fonts::EmbeddedFont,
+) -> (Document, eikogram_pdf::fonts::EmbeddedFont) {
     let content = format!("BT /F1 12 Tf 72 700 Td {} Tj ET", embedded.hex());
     document.insert(Object::indirect(
         Value::Stream {
@@ -608,7 +608,7 @@ fn pdfjs_text(document: &Document, stem: &str) -> String {
         .join("..")
         .join("scripts")
         .join("pdfjs_text.mjs");
-    let path = std::env::temp_dir().join(format!("claricle-pdf-{stem}-{}.pdf", std::process::id()));
+    let path = std::env::temp_dir().join(format!("eikogram-pdf-{stem}-{}.pdf", std::process::id()));
     fs::write(&path, write(document).unwrap()).unwrap();
     let output = Command::new("node")
         .arg(&script)
@@ -629,7 +629,7 @@ fn pdfjs_text(document: &Document, stem: &str) -> String {
 
 fn verapdf_pdfa4(document: &Document, stem: &str) -> Option<String> {
     let home = std::env::var_os("VERAPDF_HOME")?;
-    use claricle_pdf::writer::{write_conforming, Conformance, PdfA4Level};
+    use eikogram_pdf::writer::{write_conforming, Conformance, PdfA4Level};
     let bytes = write_conforming(
         document,
         Conformance {
@@ -639,7 +639,7 @@ fn verapdf_pdfa4(document: &Document, stem: &str) -> Option<String> {
     )
     .unwrap();
     let path = std::env::temp_dir().join(format!(
-        "claricle-pdf-{stem}-verapdf-{}.pdf",
+        "eikogram-pdf-{stem}-verapdf-{}.pdf",
         std::process::id()
     ));
     fs::write(&path, &bytes).unwrap();
@@ -815,7 +815,7 @@ fn pdfjs_extracts_the_text_of_an_embedded_font() {
         .join("scripts")
         .join("pdfjs_text.mjs");
     let (document, _) = embedded_document();
-    let path = std::env::temp_dir().join(format!("claricle-pdf-font-{}.pdf", std::process::id()));
+    let path = std::env::temp_dir().join(format!("eikogram-pdf-font-{}.pdf", std::process::id()));
     fs::write(&path, write(&document).unwrap()).unwrap();
     let output = Command::new("node")
         .arg(&script)
@@ -840,7 +840,7 @@ fn the_embedded_font_passes_verapdf_pdfa4() {
         eprintln!("skipping: VERAPDF_HOME is not set");
         return;
     };
-    use claricle_pdf::writer::{write_conforming, Conformance, PdfA4Level};
+    use eikogram_pdf::writer::{write_conforming, Conformance, PdfA4Level};
     let (document, _) = embedded_document();
     let bytes = write_conforming(
         &document,
@@ -851,7 +851,7 @@ fn the_embedded_font_passes_verapdf_pdfa4() {
     )
     .unwrap();
     let path = std::env::temp_dir().join(format!(
-        "claricle-pdf-font-verapdf-{}.pdf",
+        "eikogram-pdf-font-verapdf-{}.pdf",
         std::process::id()
     ));
     fs::write(&path, &bytes).unwrap();

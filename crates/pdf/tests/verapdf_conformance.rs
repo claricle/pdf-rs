@@ -10,8 +10,8 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
-use claricle_pdf::model::{Document, Object, Value};
-use claricle_pdf::writer::{self, Conformance, PdfA4Level, WtpdfLevel};
+use eikogram_pdf::model::{Document, Object, Value};
+use eikogram_pdf::writer::{self, Conformance, PdfA4Level, WtpdfLevel};
 
 fn minimal_document() -> Document {
     let mut document = Document::default();
@@ -97,7 +97,7 @@ fn write_conforming_output_passes_the_verapdf_profiles() {
         return;
     };
     let classpath = format!("{}/bin/*", home.display());
-    let directory = std::env::temp_dir().join("claricle-pdf-verapdf");
+    let directory = std::env::temp_dir().join("eikogram-pdf-verapdf");
     fs::create_dir_all(&directory).expect("temp directory is writable");
 
     for flavour in ["4", "4e", "4f", "ua2", "wt1r", "wt1a"] {
@@ -129,7 +129,7 @@ fn write_conforming_output_passes_the_verapdf_profiles() {
 }
 
 fn tagged_sample() -> Document {
-    use claricle_pdf::structure::{artifact, marked_content, StructureElement};
+    use eikogram_pdf::structure::{artifact, marked_content, StructureElement};
 
     let mut document = Document::default();
     document.insert(Object::indirect(
@@ -217,7 +217,7 @@ fn the_tagged_structure_sample_passes_verapdf_ua2_and_wtpdf() {
         return;
     };
     let classpath = format!("{}/bin/*", home.display());
-    let directory = std::env::temp_dir().join("claricle-pdf-verapdf");
+    let directory = std::env::temp_dir().join("eikogram-pdf-verapdf");
     fs::create_dir_all(&directory).expect("temp directory is writable");
 
     for flavour in ["ua2", "wt1a", "wt1r"] {

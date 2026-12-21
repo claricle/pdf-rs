@@ -1,8 +1,8 @@
 //! Writer acceptance for #17: incremental updates (s7.5.6) and the
 //! linearized layout (Annex F).
 
-use claricle_pdf::writer::{write, write_incremental, write_linearized};
-use claricle_pdf::{parse, Document, Object, Value};
+use eikogram_pdf::writer::{write, write_incremental, write_linearized};
+use eikogram_pdf::{parse, Document, Object, Value};
 
 fn three_page_document() -> Document {
     let mut document = Document::default();

@@ -11,7 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use claricle_pdf::parse;
+use eikogram_pdf::parse;
 
 fn suite_dir() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("PDF_TESTSUITE") {
@@ -83,10 +83,10 @@ fn page_counts_and_parse_outcomes_match_pdfjs() {
             }
             (false, Err(_)) => {}
             (true, Err(error)) => {
-                panic!("{relative}: PDF.js reads this file; claricle-pdf: {error}")
+                panic!("{relative}: PDF.js reads this file; eikogram-pdf: {error}")
             }
             (false, Ok(_)) => {
-                panic!("{relative}: PDF.js rejects this file; claricle-pdf accepted it")
+                panic!("{relative}: PDF.js rejects this file; eikogram-pdf accepted it")
             }
         }
         checked += 1;

@@ -1,7 +1,7 @@
-# claricle-pdf
+# eikogram-pdf
 
-`claricle-pdf` (the `pdf-rs` repository) is the Rust port of
-https://github.com/claricle/pdfrb[pdfrb], the pure-Ruby,
+`eikogram-pdf` (the `eikogram-pdf-rs` repository) is the Rust port of
+https://github.com/eikogram/eikogram-pdf-ruby[pdfrb], the pure-Ruby,
 Arlington-model-driven PDF library. It is the Rust backing engine for the
 PDF slice of the eikogram program, and it mirrors pdfrb's layered design:
 
@@ -51,7 +51,7 @@ mirrors `Pdfrb::Error` and its subclasses.
   unsupported filters with a typed error.
 - Projects a page into the Eikogram Drawing Model and lowers a drawing back
   into a one-page PDF (`eikogram::ToDrawing` / `eikogram::FromDrawing`, the
-  `claricle-pdf::eikogram` module), with every unrepresentable fact listed
+  `eikogram-pdf::eikogram` module), with every unrepresentable fact listed
   in the `LossReport`.
 - Embeds fonts in written PDFs: TrueType (`glyf`) and CFF-flavoured
   OpenType (`OTTO`) fonts as Type0 with a CIDFontType2 or CIDFontType0

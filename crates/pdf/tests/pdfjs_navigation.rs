@@ -1,17 +1,17 @@
 //! Acceptance for the navigation writer (s12.3/s12.5): PDF.js reads the
 //! link annotations, the outline tree and the named destinations back
-//! from a document written by [`claricle_pdf::writer::write`].
+//! from a document written by [`eikogram_pdf::writer::write`].
 //!
 //! Needs `node` and a pdfjs-dist checkout — set `PDFJS_MODULE` to its
 //! `legacy/build/pdf.mjs`; without it the test skips.
 
 use std::process::Command;
 
-use claricle_pdf::navigation::{
+use eikogram_pdf::navigation::{
     Destination, LinkAnnotation, LinkTarget, OutlineItem, PageLabelRange, PageLabelStyle,
 };
-use claricle_pdf::writer::write;
-use claricle_pdf::{Document, Object, Value};
+use eikogram_pdf::writer::write;
+use eikogram_pdf::{Document, Object, Value};
 
 fn two_page_document() -> Document {
     let mut document = Document::default();
@@ -128,7 +128,7 @@ fn pdfjs_reads_links_outlines_and_named_destinations() {
         .join("scripts")
         .join("pdfjs_navigation.mjs");
     let path = std::env::temp_dir().join(format!(
-        "claricle-pdf-navigation-{}.pdf",
+        "eikogram-pdf-navigation-{}.pdf",
         std::process::id()
     ));
     std::fs::write(&path, write(&navigation_document()).unwrap()).unwrap();

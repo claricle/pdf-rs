@@ -6,12 +6,12 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use claricle_pdf::eikogram::{document_to_drawing, drawing_to_document, page_to_drawing};
-use claricle_pdf::{parse, Document};
 use eikogram::{
     Arrangement, ClipShape, Color, DrawBody, Drawing, FillStyle, FromDrawing, ImageArrangement,
     Item, LineCap, LineJoin, PathGeometry, PathPaint, Segment, ShapeKind, Stroke, ToDrawing, Width,
 };
+use eikogram_pdf::eikogram::{document_to_drawing, drawing_to_document, page_to_drawing};
+use eikogram_pdf::{parse, Document};
 
 fn suite_dir() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("PDF_TESTSUITE") {
@@ -557,7 +557,7 @@ fn every_corpus_page_projects_and_round_trips_through_a_lowered_document() {
 
             let lowered = drawing_to_document(&projected.drawing)
                 .unwrap_or_else(|loss| panic!("{relative_path}: lowering failed: {loss}"));
-            let lowered_bytes = claricle_pdf::to_bytes(&lowered.document);
+            let lowered_bytes = eikogram_pdf::to_bytes(&lowered.document);
             let reparsed = parse(&lowered_bytes).unwrap_or_else(|error| {
                 panic!("{relative_path}: lowered PDF does not reparse: {error}")
             });
@@ -601,7 +601,7 @@ fn document_to_drawing_and_from_drawing_traits_work_end_to_end() {
     let document = read_fixture(&suite, "annex-h/simple-graphics.pdf");
     let drawing = document.to_drawing().expect("faithful trait projection");
     let lowered = Document::from_drawing(&drawing).expect("faithful trait lowering");
-    let bytes = claricle_pdf::to_bytes(&lowered);
+    let bytes = eikogram_pdf::to_bytes(&lowered);
     let reparsed = parse(&bytes).expect("lowered document reparses");
     let round_tripped = reparsed.to_drawing().expect("round-trip projection");
     assert_same_drawing("annex-h/simple-graphics.pdf", &drawing, &round_tripped);

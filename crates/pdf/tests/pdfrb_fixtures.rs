@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use claricle_pdf::{parse, Value};
+use eikogram_pdf::{parse, Value};
 
 fn fixture_dir() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("PDFRB_FIXTURES") {
@@ -30,7 +30,7 @@ fn fixture_dir() -> Option<PathBuf> {
         })
 }
 
-fn trailer_page_count(document: &claricle_pdf::Document) -> Option<i64> {
+fn trailer_page_count(document: &eikogram_pdf::Document) -> Option<i64> {
     let root = document.trailer.as_ref()?.get(b"Root")?;
     let Value::Reference { oid, .. } = root else {
         return None;
@@ -93,7 +93,7 @@ fn the_pdfrb_fixture_page_sizes_match_the_oracle() {
             let Some(actual) = page.media_box() else {
                 assert!(
                     expected.is_empty(),
-                    "{name} page {index}: oracle reports {expected:?}, pdf-rs has no MediaBox"
+                    "{name} page {index}: oracle reports {expected:?}, eikogram-pdf-rs has no MediaBox"
                 );
                 continue;
             };
