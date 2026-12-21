@@ -1,0 +1,64 @@
+# Named after the file deliberately: crates.io trusted publishing matches
+# the OIDC `workflow` claim (which GitHub sets to this name:) against the
+# workflow *filename* configured on crates.io. With name: != filename the
+# token exchange is rejected as "no token found".
+name: publish.yml
+
+# Trusted publishing to crates.io via GitHub Actions OIDC — no long-lived
+# CARGO_REGISTRY_TOKEN secret in this repo.
+#
+# Before this works, a crate owner must add a Trusted Publisher on
+# crates.io for `eikogram-pdf`:
+#   repository: eikogram/eikogram-pdf-rs
+#   workflow:   publish.yml
+#   environment: (leave empty)
+#
+# Owner-gated via workflow_dispatch. The version comes from the workspace
+# Cargo.toml; bump it in a PR before dispatching. A version already on
+# crates.io is skipped, so re-dispatching is idempotent.
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+concurrency:
+  group: publish-crates
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: cargo publish (trusted)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Test the workspace
+        run: cargo test --workspace
+
+      - name: Exchange the OIDC token for a crates.io publish token
+        uses: rust-lang/crates-io-auth-action@v1
+        id: auth
+
+      - name: Publish `eikogram-pdf`
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: |
+          set -euo pipefail
+          version=$(cargo metadata --no-deps --format-version 1 \
+            | python3 -c 'import json, sys; print(json.load(sys.stdin)["packages"][0]["version"])')
+          if curl -fsS -A "eikogram/eikogram-pdf-rs publish workflow" \
+            "https://crates.io/api/v1/crates/eikogram-pdf/$version" >/dev/null 2>&1; then
+            echo "eikogram-pdf $version is already on crates.io — nothing to publish"
+          else
+            cargo publish -p eikogram-pdf
+          fi
