@@ -9,7 +9,7 @@ name: publish.yml
 #
 # Before this works, a crate owner must add a Trusted Publisher on
 # crates.io for `eikogram-pdf`:
-#   repository: eikogram/eikogram-pdf-rs
+#   repository: eikogram/eikogram-pdf
 #   workflow:   publish.yml
 #   environment: (leave empty)
 #
@@ -56,7 +56,7 @@ jobs:
           set -euo pipefail
           version=$(cargo metadata --no-deps --format-version 1 \
             | python3 -c 'import json, sys; print(json.load(sys.stdin)["packages"][0]["version"])')
-          if curl -fsS -A "eikogram/eikogram-pdf-rs publish workflow" \
+          if curl -fsS -A "eikogram/eikogram-pdf publish workflow" \
             "https://crates.io/api/v1/crates/eikogram-pdf/$version" >/dev/null 2>&1; then
             echo "eikogram-pdf $version is already on crates.io — nothing to publish"
           else
