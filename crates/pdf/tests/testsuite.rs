@@ -91,12 +91,10 @@ fn the_shared_corpus_matches_the_pdfrb_oracle() {
         match (status, result) {
             ("error", Err(_)) => {}
             ("error", Ok(_)) => {
-                panic!("{relative}: the oracle rejects this input; eikogram-pdf-rs accepted it")
+                panic!("{relative}: the oracle rejects this input; eikogram-pdf accepted it")
             }
             ("ok", Err(error)) => {
-                panic!(
-                    "{relative}: the oracle reads this file; eikogram-pdf-rs failed with {error}"
-                )
+                panic!("{relative}: the oracle reads this file; eikogram-pdf failed with {error}")
             }
             ("ok", Ok(document)) => {
                 let expected_version = entry["version"].as_str();

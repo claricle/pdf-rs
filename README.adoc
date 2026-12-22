@@ -1,6 +1,6 @@
 # eikogram-pdf
 
-`eikogram-pdf` (the `eikogram-pdf-rs` repository) is the Rust port of
+`eikogram-pdf` (the `eikogram-pdf` repository) is the Rust port of
 https://github.com/eikogram/eikogram-pdf-ruby[pdfrb], the pure-Ruby,
 Arlington-model-driven PDF library. It is the Rust backing engine for the
 PDF slice of the eikogram program, and it mirrors pdfrb's layered design:

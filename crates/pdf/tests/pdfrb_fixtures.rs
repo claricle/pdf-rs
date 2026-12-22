@@ -93,7 +93,7 @@ fn the_pdfrb_fixture_page_sizes_match_the_oracle() {
             let Some(actual) = page.media_box() else {
                 assert!(
                     expected.is_empty(),
-                    "{name} page {index}: oracle reports {expected:?}, eikogram-pdf-rs has no MediaBox"
+                    "{name} page {index}: oracle reports {expected:?}, eikogram-pdf has no MediaBox"
                 );
                 continue;
             };
