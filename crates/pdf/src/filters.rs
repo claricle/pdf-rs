@@ -196,7 +196,7 @@ fn apply_predictor(data: Vec<u8>, parms: Option<&DecodeParms>) -> Result<Vec<u8>
     match parms.predictor {
         1 => Ok(data),
         2 => tiff_predictor(&data, parms),
-        10..=15 => Ok(png_predictor(&data, parms)),
+        10..=15 => png_predictor(&data, parms),
         other => Err(Error::Filter {
             filter_name: None,
             message: format!("unsupported stream predictor {other}"),
@@ -204,25 +204,46 @@ fn apply_predictor(data: Vec<u8>, parms: Option<&DecodeParms>) -> Result<Vec<u8>
     }
 }
 
-fn row_length(parms: &DecodeParms) -> usize {
-    (parms.columns * parms.colors * parms.bits_per_component).div_ceil(8)
+fn predictor_overflow() -> Error {
+    Error::Filter {
+        filter_name: None,
+        message: "predictor Columns/Colors/BitsPerComponent are too large".into(),
+    }
+}
+
+/// Bits in one pixel (`Colors * BitsPerComponent`), refusing overflow.
+fn pixel_bits(parms: &DecodeParms) -> Result<usize> {
+    parms
+        .colors
+        .checked_mul(parms.bits_per_component)
+        .ok_or_else(predictor_overflow)
+}
+
+fn row_length(parms: &DecodeParms) -> Result<usize> {
+    let bits = pixel_bits(parms)?
+        .checked_mul(parms.columns)
+        .ok_or_else(predictor_overflow)?;
+    Ok(bits.div_ceil(8))
 }
 
 /// PNG predictor unfiltering (RFC 2083 6.6): every row starts with a
 /// filter-type byte, then the row's data. The filter types 0 None,
 /// 1 Sub, 2 Up, 3 Average, 4 Paeth.
-fn png_predictor(data: &[u8], parms: &DecodeParms) -> Vec<u8> {
-    let row_len = row_length(parms);
+fn png_predictor(data: &[u8], parms: &DecodeParms) -> Result<Vec<u8>> {
+    let row_len = row_length(parms)?;
     if row_len == 0 {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    let bpp = (parms.colors * parms.bits_per_component).div_ceil(8).max(1);
+    let bpp = pixel_bits(parms)?.div_ceil(8).max(1);
     let mut out = Vec::with_capacity(data.len());
     let mut prev: Vec<u8> = Vec::new();
     let mut offset = 0usize;
     while offset < data.len() {
         let filter_type = data[offset];
-        let end = (offset + 1 + row_len).min(data.len());
+        let end = offset
+            .saturating_add(1)
+            .saturating_add(row_len)
+            .min(data.len());
         let mut row = data[offset + 1..end].to_vec();
         match filter_type {
             1 => {
@@ -260,7 +281,7 @@ fn png_predictor(data: &[u8], parms: &DecodeParms) -> Vec<u8> {
         prev = row;
         offset = end;
     }
-    out
+    Ok(out)
 }
 
 fn paeth(a: u8, b: u8, c: u8) -> u8 {
@@ -280,7 +301,7 @@ fn paeth(a: u8, b: u8, c: u8) -> u8 {
 /// TIFF predictor 2 (s7.4.4.3): each sample becomes the sum of itself and
 /// the sample `Colors` positions earlier in the row.
 fn tiff_predictor(data: &[u8], parms: &DecodeParms) -> Result<Vec<u8>> {
-    let row_len = row_length(parms);
+    let row_len = row_length(parms)?;
     if row_len == 0 {
         return Ok(Vec::new());
     }
@@ -617,6 +638,32 @@ mod tests {
             tiff_predictor(&data, &parms).unwrap(),
             vec![1, 3, 6, 1, 2, 3]
         );
+    }
+
+    #[test]
+    fn oversized_predictor_parameters_are_an_error_not_a_panic() {
+        for predictor in [2, 15] {
+            let parms = DecodeParms {
+                predictor,
+                columns: usize::MAX / 4,
+                colors: 1 << 40,
+                bits_per_component: 1 << 30,
+                early_change: 1,
+            };
+            let error = apply_predictor(vec![1, 2, 3], Some(&parms)).unwrap_err();
+            assert!(
+                matches!(error, Error::Filter { message, .. } if message.contains("too large"))
+            );
+        }
+        // No multiply overflow, but the row end must not overflow either.
+        let parms = DecodeParms {
+            predictor: 15,
+            columns: usize::MAX / 8,
+            colors: 1,
+            bits_per_component: 8,
+            early_change: 1,
+        };
+        assert!(apply_predictor(vec![0, 1, 2], Some(&parms)).is_ok());
     }
 
     #[test]
