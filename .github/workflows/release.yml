@@ -2,7 +2,7 @@
 # the OIDC `workflow` claim (which GitHub sets to this name:) against the
 # workflow *filename* configured on crates.io. With name: != filename the
 # token exchange is rejected as "no token found".
-name: publish.yml
+name: release.yml
 
 # Trusted publishing to crates.io via GitHub Actions OIDC — no long-lived
 # CARGO_REGISTRY_TOKEN secret in this repo.
@@ -10,7 +10,7 @@ name: publish.yml
 # Before this works, a crate owner must add a Trusted Publisher on
 # crates.io for `eikogram-pdf`:
 #   repository: eikogram/eikogram-pdf
-#   workflow:   publish.yml
+#   workflow:   release.yml
 #   environment: (leave empty)
 #
 # Owner-gated via workflow_dispatch. The version comes from the workspace
